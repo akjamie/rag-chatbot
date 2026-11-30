@@ -34,8 +34,8 @@ class ResponseCritic(BaseTool):
             description="Critiques and enhances responses",
             category=ToolCategory.EVALUATION,
             args={
-                "user_input": ToolArgument(type="str", description="Original user query"),
-                "response": ToolArgument(type="str", description="Generated response to evaluate"),
+                "user_input": ToolArgument(type="str", description="Original user query", example="What is RAG?"),
+                "response": ToolArgument(type="str", description="Generated response to evaluate", example="RAG is Retrieval-Augmented Generation."),
                 "context": ToolArgument(type="dict", description="Retrieved documents and chat history", example={
                     "documents": [
                         {"page_content": "...", "metadata": {"source": "...", "page": 1}},

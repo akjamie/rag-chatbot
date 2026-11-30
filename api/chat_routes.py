@@ -61,7 +61,7 @@ async def process_query(
                 "error_message": str(e),
                 "error_code": "BAD_REQUEST"
             },
-            status_code=400, headers={"X-User-Id": x_user_id, "X-Session-Id": x_session_id, "X-Request-Id": x_request_id}
+            status_code=400, headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
         )
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -71,7 +71,7 @@ async def process_query(
                 "error_code": "INTERNAL_SERVER_ERROR"
             },
             status_code=500,
-            headers={"X-User-Id": x_user_id, "X-Session-Id": x_session_id, "X-Request-Id": x_request_id}
+            headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
         )
 
 
@@ -116,7 +116,7 @@ async def stream_query(
                 "error_code": "BAD_REQUEST"
             },
             status_code=400,
-            headers={"X-User-Id": x_user_id, "X-Session-Id": x_session_id, "X-Request-Id": x_request_id}
+            headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
         )
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -126,7 +126,7 @@ async def stream_query(
                 "error_code": "INTERNAL_SERVER_ERROR"
             },
             status_code=500,
-            headers={"X-User-Id": x_user_id, "X-Session-Id": x_session_id, "X-Request-Id": x_request_id}
+            headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
         )
 
 

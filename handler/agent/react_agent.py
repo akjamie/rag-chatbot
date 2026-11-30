@@ -1,3 +1,5 @@
+import asyncio
+import json
 from typing import Dict, Any, List, Optional, Type
 from dataclasses import dataclass
 try:
@@ -97,6 +99,7 @@ class ReActAgent:
             ConversationHistoryRepository(config.get_db_manager())
         )
         self.llm_tracker = LLMMessageTracker()
+        self._background_tasks: set[asyncio.Task] = set()
 
     def _convert_to_langchain_tools(self, base_tools: List[BaseTool]) -> List[Tool]:
         """Convert our BaseTool instances to LangChain Tool format"""
@@ -191,8 +194,9 @@ class ReActAgent:
                             session_id: str,
                             request_id: str) -> QueryResponse:
         try:
-            # Get conversation history
-            history = self.conversation_helper.get_conversation_history(
+            # Get conversation history off the event loop
+            history = await asyncio.to_thread(
+                self.conversation_helper.get_conversation_history,
                 user_id=user_id,
                 session_id=session_id,
                 limit=5  # Last 5 interactions
@@ -211,8 +215,11 @@ class ReActAgent:
 
             # Schedule async non-blocking critic scoring (never rewrites answer)
             if self.config.get_query_config("features.async_critic", True):
-                import asyncio
-                asyncio.create_task(self._run_async_critic(query, result.get("output", ""), result.get("intermediate_steps", [])))
+                task = asyncio.create_task(
+                    self._run_async_critic(query, result.get("output", ""), result.get("intermediate_steps", []))
+                )
+                self._background_tasks.add(task)
+                task.add_done_callback(self._on_critic_done)
 
             # Track LLM interactions
             self.llm_tracker.track(LLMInteraction(
@@ -268,14 +275,23 @@ class ReActAgent:
             }
         )
 
+    def _on_critic_done(self, task: asyncio.Task) -> None:
+        """Clean up background critic task reference and surface any unexpected errors."""
+        self._background_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc:
+                self.logger.warning(f"Async critic task failed: {exc}")
+
     async def _run_async_critic(self, query: str, answer: str, steps: List[tuple]) -> None:
-        """Run ResponseCritic asynchronously for scoring/logging without blocking or rewriting."""
+        """Run ResponseCritic asynchronously off the event loop for scoring/logging only."""
         try:
             docs = []
             for step in steps:
                 if isinstance(step[1], list):
                     docs.extend(step[1])
-            feedback = self.response_critic._critique_response(
+            feedback = await asyncio.to_thread(
+                self.response_critic._critique_response,
                 user_input=query,
                 response=answer,
                 context={"documents": docs}
@@ -283,7 +299,7 @@ class ReActAgent:
             if feedback:
                 self.logger.info(f"Async critic feedback: {feedback}")
         except Exception as e:
-            self.logger.debug(f"Async critic skipped: {str(e)}")
+            self.logger.warning(f"Async critic skipped: {str(e)}")
 
     def _create_query_response(self, result: Dict[str, Any], query: str) -> QueryResponse:
         """Create QueryResponse from agent execution result"""
@@ -301,6 +317,13 @@ class ReActAgent:
             web_results = []
             for item in tool_outputs:
                 out = item.get("output")
+                if isinstance(out, str):
+                    try:
+                        parsed = json.loads(out)
+                        if isinstance(parsed, list):
+                            out = parsed
+                    except Exception:
+                        pass
                 if item.get("tool") == "document_retriever" and isinstance(out, list):
                     retrieved_docs.extend(out)
                 elif item.get("tool") == "tavily_web_search" and isinstance(out, list):
@@ -333,6 +356,7 @@ class ReActAgent:
                 metadata={
                     "tools_used": [step[0].tool for step in steps],
                     "execution_time": result.get("execution_time"),
+                    "tool_outputs": tool_outputs
                 }
             )
         except Exception as e:

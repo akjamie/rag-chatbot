@@ -1,3 +1,4 @@
+import concurrent.futures
 import re
 import traceback
 from typing import List
@@ -59,6 +60,7 @@ class DocumentRetriever(BaseTool):
 
         self.max_documents = config.get_query_config("search.top_k", 5)
         self.relevance_threshold = config.get_query_config("search.relevance_threshold", 0.6)
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
     @property
     def description(self) -> ToolDescription:
@@ -93,8 +95,16 @@ class DocumentRetriever(BaseTool):
 
         try:
             query = kwargs["query"]
-            max_documents = max_documents if max_documents is not None else kwargs.get("max_documents", self.max_documents)
-            relevance_threshold = relevance_threshold if relevance_threshold is not None else kwargs.get("relevance_threshold", self.relevance_threshold)
+            max_documents = (
+                max_documents
+                if max_documents is not None
+                else kwargs.get("max_documents", self.config.get_query_config("search.top_k", self.max_documents))
+            )
+            relevance_threshold = (
+                relevance_threshold
+                if relevance_threshold is not None
+                else kwargs.get("relevance_threshold", self.config.get_query_config("search.relevance_threshold", self.relevance_threshold))
+            )
 
             # 1. Query Expansion
             expanded_queries = self.query_expander.expand_query(query)
@@ -103,8 +113,7 @@ class DocumentRetriever(BaseTool):
 
             self.logger.info(f"Retrieving documents for query: {query}")
 
-            # 2. Vector Search with all queries in parallel
-            import concurrent.futures
+            # 2. Vector Search with all queries in parallel using shared executor
             vector_results = []
 
             def _search_single(q: str):
@@ -118,9 +127,8 @@ class DocumentRetriever(BaseTool):
                     docs.append(doc)
                 return docs
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(all_queries))) as executor:
-                for docs in executor.map(_search_single, all_queries):
-                    vector_results.extend(docs)
+            for docs in self._executor.map(_search_single, all_queries):
+                vector_results.extend(docs)
 
             # 3. Graph Database Search (if enabled)
             if self.config.get_query_config("search.graph_search_enabled", False):
@@ -148,10 +156,10 @@ class DocumentRetriever(BaseTool):
             # 6. Rerank using appropriate method
             reranked_results = self._rerank_documents(query, merged_results)
 
-            # 7. Filter and return top results
+            # 7. Filter and return top results using unified relevance_score semantics
             final_results = [
                 doc for doc in reranked_results
-                if doc.metadata.get("relevance_score", doc.metadata.get("vector_score", 0)) >= relevance_threshold
+                if doc.metadata.get("relevance_score", 0.0) >= relevance_threshold
             ][:max_documents]
 
             self.logger.info(

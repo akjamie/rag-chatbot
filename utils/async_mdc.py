@@ -58,15 +58,13 @@ class MDCTaskFactory:
         return asyncio.Task(wrapped_coro(), loop=loop, name=name)
 
 def setup_mdc():
-    """Initialize MDC handling for the application"""
+    """Initialize MDC handling for the active running event loop (no-op at sync import time)."""
     try:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+        loop = asyncio.get_running_loop()
         loop.set_task_factory(MDCTaskFactory.create_task)
         logger.info("MDC task factory initialized successfully")
+    except RuntimeError:
+        logger.debug("No running event loop at import time; skipping MDC task factory setup")
     except Exception as e:
         logger.error(f"Failed to initialize MDC task factory: {str(e)}")
         raise
