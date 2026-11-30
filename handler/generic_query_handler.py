@@ -86,11 +86,11 @@ class QueryHandler:
 
             final_event = {"type": "final", "data": result_dict, "user_input": user_input}
             yield f"data: {json.dumps(final_event, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
         except Exception as e:
             self.logger.error(f"Error in streaming query processing: {str(e)}\n{traceback.format_exc()}")
             error_event = {"type": "error", "error_message": "An internal error occurred while streaming the response."}
             yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
-        finally:
             yield "data: [DONE]\n\n"
 
     async def _process_domain_query_async(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:

@@ -13,6 +13,8 @@ from handler.tools.hypothetical_answer import HypotheticalAnswerGenerator
 from handler.tools.query_expander import QueryExpander
 from utils.logging_util import logger
 
+_RETRIEVER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+
 
 class DocumentRetriever(BaseTool):
     def __init__(self, config: CommonConfig):
@@ -60,7 +62,7 @@ class DocumentRetriever(BaseTool):
 
         self.max_documents = config.get_query_config("search.top_k", 5)
         self.relevance_threshold = config.get_query_config("search.relevance_threshold", 0.6)
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        self._executor = _RETRIEVER_EXECUTOR
 
     @property
     def description(self) -> ToolDescription:

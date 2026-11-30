@@ -234,6 +234,16 @@ class TestQueryHandler:
         assert all(d.metadata["relevance_score"] >= 0.7 for d in results)
         assert retriever.vectorstore.similarity_search_with_score.call_count == 2
 
+        # Verify HyDE guard when hypothetical_answer_enabled=True but generator is None
+        retriever.config.get_query_config.side_effect = lambda key, default=None: {
+            "search.top_k": 2,
+            "search.relevance_threshold": 0.7,
+            "search.graph_search_enabled": False,
+            "search.hypothetical_answer_enabled": True,
+        }.get(key, default)
+        hyde_results = retriever.run(query="test query")
+        assert len(hyde_results) == 2
+
         # Exercise ResponseCritic.run with features.critic_rewrite=False (>200 chars must not be truncated)
         critic = ResponseCritic.__new__(ResponseCritic)
         critic.logger = Mock()
@@ -381,4 +391,39 @@ class TestQueryHandler:
             r_stream = client.post("/stream", json={"user_input": "hello"}, headers={"X-User-Id": "u1"})
             assert r_stream.status_code == 200
             assert "data: [DONE]" in r_stream.text
+
+        # Verify mid-stream aclose() does not raise RuntimeError (R2-#1)
+        async def test_mid_stream_aclose():
+            async def slow_ok(**kwargs):
+                return {"answer": "A" * 100, "citations": [], "suggested_questions": [], "metadata": {}}
+            handler.handle_async = slow_ok
+            gen = handler.handle_stream("hi", "u1", "s1", "r1")
+            first = await gen.__anext__()
+            assert '"type": "token"' in first
+            await gen.aclose()
+
+        asyncio.run(test_mid_stream_aclose())
+
+        # Verify concurrent handle_async calls overlap off the event loop (R1-#1 / Advisory #3)
+        import time
+        conc_handler = QueryHandler.__new__(QueryHandler)
+        conc_handler.logger = Mock()
+        def slow_sync_route(user_input, user_id, session_id, request_id):
+            time.sleep(0.25)
+            return "GREETING"
+
+        conc_handler._route_query = slow_sync_route
+        conc_handler._process_greeting_query = lambda u, uid, sid, rid: {"answer": "hi", "citations": [], "suggested_questions": [], "metadata": {}}
+
+        async def run_concurrent():
+            t0 = time.perf_counter()
+            r1, r2 = await asyncio.gather(
+                conc_handler.handle_async("hi1", "u1", "s1", "r1"),
+                conc_handler.handle_async("hi2", "u1", "s1", "r2"),
+            )
+            elapsed = time.perf_counter() - t0
+            return r1, r2, elapsed
+
+        _, _, elapsed = asyncio.run(run_concurrent())
+        assert elapsed < 0.45, f"Expected concurrent overlap (<0.45s), got {elapsed:.2f}s"
 
