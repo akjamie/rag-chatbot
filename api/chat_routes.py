@@ -25,7 +25,8 @@ class QueryResponse(BaseModel):
 
 
 @router.post("/completion", response_model=QueryResponse)
-def process_query(
+@router.post("/api/chat/query", response_model=QueryResponse)
+async def process_query(
         request: QueryRequest,
         x_user_id: str = Header(...),
         x_session_id: str = Header(default=None),
@@ -40,7 +41,7 @@ def process_query(
             vector_store=base_config.get_vector_store(),
             config=base_config
         )
-        result = query_handler.handle(
+        result = await query_handler.handle_async(
             user_input=request.user_input,
             user_id=x_user_id,
             session_id=x_session_id,
@@ -51,7 +52,7 @@ def process_query(
         return JSONResponse(content=QueryResponse(
             data=result_data,
             user_input=request.user_input
-        ).dict(), headers={"X-User-Id": x_user_id, "X-Session-Id": x_session_id, "X-Request-Id": x_request_id})
+        ).model_dump(), headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""})
 
     except ValueError as e:
         logger.error(traceback.format_exc())
@@ -101,9 +102,9 @@ async def stream_query(
             ),
             media_type='text/event-stream',
             headers={
-                "X-User-Id": x_user_id,
-                "X-Session-Id": x_session_id,
-                "X-Request-Id": x_request_id
+                "X-User-Id": x_user_id or "",
+                "X-Session-Id": x_session_id or "",
+                "X-Request-Id": x_request_id or ""
             }
         )
 

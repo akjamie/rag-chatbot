@@ -60,7 +60,11 @@ class MDCTaskFactory:
 def setup_mdc():
     """Initialize MDC handling for the application"""
     try:
-        loop = asyncio.get_event_loop()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
         loop.set_task_factory(MDCTaskFactory.create_task)
         logger.info("MDC task factory initialized successfully")
     except Exception as e:

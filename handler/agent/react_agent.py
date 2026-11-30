@@ -21,12 +21,12 @@ from pydantic import create_model, BaseModel
 from config.common_settings import CommonConfig
 from conversation.conversation_history_helper import ConversationHistoryHelper
 from conversation.repositories import ConversationHistoryRepository
-from handler.tools.citation_extractor import CitationExtractor
+from handler.tools.citation_extractor import CitationExtractor, CitationContext
 from handler.tools.document_retriever import DocumentRetriever
 from handler.tools.hypothetical_answer import HypotheticalAnswerGenerator
 from handler.tools.response_critic import ResponseCritic
 from handler.tools.response_formatter import ResponseFormatter
-from handler.tools.suggested_questions_generator import SuggestedQuestionsGenerator
+from handler.tools.suggested_questions_generator import SuggestedQuestionsGenerator, QuestionContext
 from handler.tools.tavily_web_search import TavilyWebSearch
 from handler.utils.llm_message_tracker import LLMMessageTracker, LLMInteraction
 from utils.logging_util import logger
@@ -67,16 +67,16 @@ class ReActAgent:
         self.config = config
         self.logger = logger
 
-        # Initialize base tools
+        # Initialize retrieval & search tools exposed to the ReAct loop
         base_tools = [
             DocumentRetriever(self.config),
             TavilyWebSearch(self.config),
-            HypotheticalAnswerGenerator(self.config),
-            CitationExtractor(self.config),
-            ResponseFormatter(self.config),
-            ResponseCritic(self.config),
-            SuggestedQuestionsGenerator(self.config)
         ]
+
+        # Post-processing & evaluation components (wired outside the ReAct tool loop)
+        self.citation_extractor = CitationExtractor(self.config)
+        self.response_critic = ResponseCritic(self.config)
+        self.question_generator = SuggestedQuestionsGenerator(self.llm, self.config)
         
         # Convert to LangChain tools
         self.tools = self._convert_to_langchain_tools(base_tools)
@@ -198,22 +198,21 @@ class ReActAgent:
                 limit=5  # Last 5 interactions
             )
 
-            # Convert history to memory format
-            memory_messages = []
+            # Populate memory once (avoiding double-write)
+            self.memory.chat_memory.clear()
             for msg in history:
-                memory_messages.extend([
-                    HumanMessage(content=msg.user_input),
-                    AIMessage(content=msg.response)
-                ])
-
-            # Update memory
-            self.memory.chat_memory.messages.extend(memory_messages)
+                self.memory.chat_memory.add_user_message(msg.user_input)
+                self.memory.chat_memory.add_ai_message(msg.response)
 
             # Process query with memory context
             result = await self.agent_executor.ainvoke({
-                "input": query,
-                "chat_history": memory_messages
+                "input": query
             })
+
+            # Schedule async non-blocking critic scoring (never rewrites answer)
+            if self.config.get_query_config("features.async_critic", True):
+                import asyncio
+                asyncio.create_task(self._run_async_critic(query, result.get("output", ""), result.get("intermediate_steps", [])))
 
             # Track LLM interactions
             self.llm_tracker.track(LLMInteraction(
@@ -269,10 +268,26 @@ class ReActAgent:
             }
         )
 
+    async def _run_async_critic(self, query: str, answer: str, steps: List[tuple]) -> None:
+        """Run ResponseCritic asynchronously for scoring/logging without blocking or rewriting."""
+        try:
+            docs = []
+            for step in steps:
+                if isinstance(step[1], list):
+                    docs.extend(step[1])
+            feedback = self.response_critic._critique_response(
+                user_input=query,
+                response=answer,
+                context={"documents": docs}
+            )
+            if feedback:
+                self.logger.info(f"Async critic feedback: {feedback}")
+        except Exception as e:
+            self.logger.debug(f"Async critic skipped: {str(e)}")
+
     def _create_query_response(self, result: Dict[str, Any], query: str) -> QueryResponse:
         """Create QueryResponse from agent execution result"""
         try:
-            # Extract intermediate steps properly
             steps = result.get("intermediate_steps", [])
             tool_outputs = [
                 {
@@ -281,30 +296,36 @@ class ReActAgent:
                     "output": step[1]
                 } for step in steps
             ]
-            
-            # Get tools by name from tool_map
-            citation_tool = self.tool_map.get("citation_extractor")
-            question_tool = self.tool_map.get("suggested_questions_generator")
-            
+
+            retrieved_docs = []
+            web_results = []
+            for item in tool_outputs:
+                out = item.get("output")
+                if item.get("tool") == "document_retriever" and isinstance(out, list):
+                    retrieved_docs.extend(out)
+                elif item.get("tool") == "tavily_web_search" and isinstance(out, list):
+                    web_results.extend(out)
+
             citations = []
-            suggested_questions = []
-            
-            if citation_tool:
-                citations = citation_tool.run({
-                    "content": result["output"],
-                    "tool_outputs": tool_outputs
-                })
-                
-            if question_tool:
-                suggested_questions = question_tool.run(
-                    QuestionContext(
-                        original_query=query,
-                        answer_content=result["output"],
-                        sources=tool_outputs,
-                        metadata={"execution_steps": steps}
-                    )
+            if self.citation_extractor and (retrieved_docs or web_results):
+                citations = self.citation_extractor.run(
+                    CitationContext(documents=retrieved_docs, web_results=web_results)
                 )
-                
+
+            suggested_questions = []
+            if self.question_generator and self.question_generator.is_enabled:
+                try:
+                    suggested_questions = self.question_generator.run(
+                        QuestionContext(
+                            original_query=query,
+                            answer_content=result["output"],
+                            sources=citations or tool_outputs,
+                            metadata={"execution_steps": steps}
+                        )
+                    )
+                except Exception as sq_err:
+                    self.logger.warning(f"SuggestedQuestionsGenerator skipped: {sq_err}")
+
             return QueryResponse(
                 answer=result["output"],
                 citations=citations,
@@ -312,7 +333,6 @@ class ReActAgent:
                 metadata={
                     "tools_used": [step[0].tool for step in steps],
                     "execution_time": result.get("execution_time"),
-                    "tool_outputs": tool_outputs
                 }
             )
         except Exception as e:

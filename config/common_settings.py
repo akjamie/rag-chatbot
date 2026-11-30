@@ -219,7 +219,7 @@ class CommonConfig:
             "output": {
                 "generate_suggested_documents": query_agent_config.get("output", {}).get("generate_suggested_documents",
                                                                                          False),
-                "generate_citations": query_agent_config.get("output", {}).get("generate_suggested_documents", False),
+                "generate_citations": query_agent_config.get("output", {}).get("generate_citations", True),
                 "format": {
                     "default": query_agent_config.get("output", {}).get("format", {}).get("default", "markdown"),
                     "detect_from_query": query_agent_config.get("output", {}).get("format", {}).get("detect_from_query",
@@ -227,6 +227,15 @@ class CommonConfig:
                     "include_metadata": query_agent_config.get("output", {}).get("format", {}).get("include_metadata",
                                                                                                    True),
                 }
+            },
+            "features": {
+                "citations_enabled": query_agent_config.get("features", {}).get("citations_enabled", True),
+                "hybrid_retrieval": query_agent_config.get("features", {}).get("hybrid_retrieval", False),
+                "contextual_chunk": query_agent_config.get("features", {}).get("contextual_chunk", False),
+                "agentic_router": query_agent_config.get("features", {}).get("agentic_router", False),
+                "async_critic": query_agent_config.get("features", {}).get("async_critic", True),
+                "critic_rewrite": query_agent_config.get("features", {}).get("critic_rewrite", False),
+                "decision_layer": query_agent_config.get("features", {}).get("decision_layer", False),
             },
             "metrics": {
                 "enabled": query_agent_config.get("metrics", {}).get("enabled", True),

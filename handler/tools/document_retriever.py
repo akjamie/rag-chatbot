@@ -86,50 +86,58 @@ class DocumentRetriever(BaseTool):
             return_type="List[Document]"
         )
 
-    def run(self, **kwargs) -> List[Document]:
+    def run(self, query: str = None, relevance_threshold: float = None, max_documents: int = None, **kwargs) -> List[Document]:
+        if query is not None and "query" not in kwargs:
+            kwargs["query"] = query
         self.validate_inputs(**kwargs)
 
         try:
             query = kwargs["query"]
-            max_documents = kwargs.get("max_documents", self.max_documents)
-            relevance_threshold = kwargs.get("relevance_threshold", self.relevance_threshold)
+            max_documents = max_documents if max_documents is not None else kwargs.get("max_documents", self.max_documents)
+            relevance_threshold = relevance_threshold if relevance_threshold is not None else kwargs.get("relevance_threshold", self.relevance_threshold)
 
-             # 1. Query Expansion
+            # 1. Query Expansion
             expanded_queries = self.query_expander.expand_query(query)
             self.logger.info(f"Expanded queries: {expanded_queries}")
-            all_queries = [query] + expanded_queries
+            all_queries = [query] + (expanded_queries or [])
 
             self.logger.info(f"Retrieving documents for query: {query}")
 
-             # 2. Vector Search with all queries
+            # 2. Vector Search with all queries in parallel
+            import concurrent.futures
             vector_results = []
-            for q in all_queries:
+
+            def _search_single(q: str):
                 results = self.vectorstore.similarity_search_with_score(
                     query=q,
                     k=max_documents
                 )
-                # Store vector scores in metadata
+                docs = []
                 for doc, score in results:
                     doc.metadata["vector_score"] = score
-                    vector_results.append(doc)
+                    docs.append(doc)
+                return docs
 
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(all_queries))) as executor:
+                for docs in executor.map(_search_single, all_queries):
+                    vector_results.extend(docs)
 
-             # 3. Graph Database Search (if enabled)
+            # 3. Graph Database Search (if enabled)
             if self.config.get_query_config("search.graph_search_enabled", False):
                 graph_results = self.graph_store_helper.find_related_chunks(query, max_documents)
                 self.logger.debug(f"Graph search results: {graph_results}")
                 vector_results.extend(graph_results)
 
-            # 4. Hypothetical Answer Search (if enabled)
-            if self.config.get_query_config("search.hypothetical_answer_enabled", False):
-                hypothetical = self.hypothetical_generator.generate(query)
+            # 4. Hypothetical Answer Search (if enabled and generator available)
+            hyp_gen = getattr(self, "hypothetical_generator", None)
+            if hyp_gen and self.config.get_query_config("search.hypothetical_answer_enabled", False):
+                hypothetical = hyp_gen.generate(query)
                 self.logger.debug(f"Hypothetical answer: {hypothetical}")
                 if hypothetical:
                     hyp_results = self.vectorstore.similarity_search_with_score(
                         query=hypothetical,
                         k=max_documents
                     )
-                    # Store vector scores in metadata
                     for doc, score in hyp_results:
                         doc.metadata["vector_score"] = score
                         vector_results.append(doc)
@@ -142,9 +150,9 @@ class DocumentRetriever(BaseTool):
 
             # 7. Filter and return top results
             final_results = [
-                                doc for doc in reranked_results
-                                if doc.metadata.get("relevance_score", 0) >= relevance_threshold
-                            ][:max_documents]
+                doc for doc in reranked_results
+                if doc.metadata.get("relevance_score", doc.metadata.get("vector_score", 0)) >= relevance_threshold
+            ][:max_documents]
 
             self.logger.info(
                 f"Retrieved {len(final_results)} relevant documents "
@@ -359,68 +367,3 @@ class DocumentRetriever(BaseTool):
         )
         
         return deduplicated_docs
-
-    def run(self, query: str, relevance_threshold: float = 0.7, max_documents: int = 5) -> List[Document]:
-        try:
-            self.logger.info(f"Running document retrieval with query: {query}")
-            # 1. Query Expansion
-            expanded_queries = self.query_expander.expand_query(query)
-            self.logger.info(f"Expanded queries: {expanded_queries}")
-            all_queries = [query] + expanded_queries
-            # get top_k from config, default to max_documents
-            max_documents = self.config.get_query_config("search.top_k", max_documents)
-
-            # 2. Vector Search with all queries
-            vector_results = []
-            for q in all_queries:
-                results = self.vectorstore.similarity_search_with_score(
-                    query=q,
-                    k=max_documents
-                )
-                # Store vector scores in metadata
-                for doc, score in results:
-                    doc.metadata["vector_score"] = score
-                    vector_results.append(doc)
-
-            # 3. Graph Database Search (if enabled)
-            if self.config.get_query_config("search.graph_search_enabled", False):
-                graph_results = self.graph_store_helper.find_related_chunks(query, max_documents)
-                self.logger.debug(f"Graph search results: {graph_results}")
-                vector_results.extend(graph_results)
-
-            # 4. Hypothetical Answer Search (if enabled)
-            if self.config.get_query_config("search.hypothetical_answer_enabled", False):
-                hypothetical = self.hypothetical_generator.generate(query)
-                self.logger.debug(f"Hypothetical answer: {hypothetical}")
-                if hypothetical:
-                    hyp_results = self.vectorstore.similarity_search_with_score(
-                        query=hypothetical,
-                        k=max_documents
-                    )
-                    # Store vector scores in metadata
-                    for doc, score in hyp_results:
-                        doc.metadata["vector_score"] = score
-                        vector_results.append(doc)
-
-            # 5. Merge and deduplicate results
-            merged_results = self._deduplicate_results(vector_results)
-
-            # 6. Rerank using appropriate method
-            reranked_results = self._rerank_documents(query, merged_results)
-
-            # 7. Filter and return top results
-            final_results = [
-                                doc for doc in reranked_results
-                                if doc.metadata.get("relevance_score", 0) >= relevance_threshold
-                            ][:max_documents]
-
-            self.logger.info(
-                f"Retrieved {len(final_results)} relevant documents "
-                f"(threshold: {relevance_threshold}, reranking: {self.rerank_enabled})"
-            )
-
-            return final_results
-
-        except Exception as e:
-            self.logger.error(f"Error retrieving documents: {str(e)}, stack: {traceback.format_exc()}")
-            raise

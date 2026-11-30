@@ -55,6 +55,61 @@ class QueryHandler:
         else:  # UNKNOWN
             return self._process_domain_query(user_input, user_id, session_id, request_id)
 
+    async def handle_async(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
+        """Async handler for FastAPI endpoints."""
+        self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
+        route = self._route_query(user_input, user_id, session_id, request_id)
+        if route == "GREETING":
+            return self._process_greeting_query(user_input, user_id, session_id, request_id)
+        return await self._process_domain_query_async(user_input, user_id, session_id, request_id)
+
+    async def handle_stream(self, user_input: str, user_id: str, session_id: str, request_id: str):
+        """Stream structured SSE events for /stream endpoint."""
+        try:
+            result = await self.handle_async(
+                user_input=user_input,
+                user_id=user_id,
+                session_id=session_id,
+                request_id=request_id
+            )
+            result_dict = result.to_dict() if hasattr(result, "to_dict") else result
+            answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
+
+            if answer:
+                chunk_size = 32
+                for i in range(0, len(answer), chunk_size):
+                    token_event = {"type": "token", "content": answer[i:i + chunk_size]}
+                    yield f"data: {json.dumps(token_event, ensure_ascii=False)}\n\n"
+
+            final_event = {"type": "final", "data": result_dict, "user_input": user_input}
+            yield f"data: {json.dumps(final_event, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        except Exception as e:
+            self.logger.error(f"Error in streaming query processing: {str(e)}\n{traceback.format_exc()}")
+            error_event = {"type": "error", "error_message": str(e)}
+            yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
+
+    async def _process_domain_query_async(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
+        original_query = user_input
+        conversation_history = self.conversation_helper.get_conversation_history(user_id, session_id, limit=10)
+        if len(conversation_history) > 0:
+            conversation_history_str = "\n".join(
+                [f"{msg.user_input} ==> {msg.response}" for msg in conversation_history])
+            user_input = f"{user_input}\n\nConversation History:\n{conversation_history_str}"
+
+        agent = ReActAgent(self.llm, self.config)
+        result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
+        response = result.to_dict() if hasattr(result, "to_dict") else result
+
+        self.conversation_helper.save_conversation(
+            user_id=user_id,
+            session_id=session_id,
+            request_id=request_id,
+            user_input=original_query,
+            response=json.dumps(response, ensure_ascii=False) if isinstance(response, dict) else str(response)
+        )
+        return response
+
     def _process_domain_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
         try:
             self.logger.info(f"Processing user domain query, request_id:{request_id}, user_input:{user_id}")

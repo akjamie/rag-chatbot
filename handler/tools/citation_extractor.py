@@ -55,31 +55,54 @@ class CitationExtractor(BaseTool):
 
             citations = []
             
-            # Extract document sources
+            # Extract document sources with structured metadata
             if context.documents:
-                doc_sources = {
-                    doc.metadata.get("source") 
-                    for doc in context.documents 
-                    if doc.metadata.get("source")
-                }
-                citations.extend([{"source": source} for source in doc_sources])
+                for idx, doc in enumerate(context.documents, 1):
+                    meta = getattr(doc, "metadata", None) or (doc.get("metadata", {}) if isinstance(doc, dict) else {})
+                    source = meta.get("source")
+                    if not self._is_valid_source(source):
+                        continue
+                    content = getattr(doc, "page_content", None) or (doc.get("page_content", "") if isinstance(doc, dict) else "")
+                    citations.append({
+                        "marker": idx,
+                        "doc_id": meta.get("doc_id", ""),
+                        "chunk_id": meta.get("chunk_id", ""),
+                        "source": source,
+                        "title": meta.get("title", source),
+                        "page_no": meta.get("page_no"),
+                        "heading_path": meta.get("heading_path", []),
+                        "snippet": content[:300] if content else "",
+                        "score": meta.get("relevance_score", meta.get("vector_score")),
+                        "last_validated": meta.get("last_validated"),
+                    })
 
             # Extract web sources
             if context.web_results:
-                web_sources = {
-                    result.get("url") 
-                    for result in context.web_results 
-                    if result.get("url")
-                }
-                citations.extend([{"source": url} for url in web_sources])
+                for result in context.web_results:
+                    url = result.get("url") if isinstance(result, dict) else None
+                    if not self._is_valid_source(url):
+                        continue
+                    citations.append({
+                        "marker": len(citations) + 1,
+                        "doc_id": "",
+                        "chunk_id": "",
+                        "source": url,
+                        "title": result.get("title", url),
+                        "page_no": None,
+                        "heading_path": [],
+                        "snippet": (result.get("content", "") or "")[:300],
+                        "score": result.get("score"),
+                        "last_validated": None,
+                    })
 
             # Remove duplicates while preserving order
             unique_citations = []
-            seen_sources = set()
+            seen_keys = set()
             for citation in citations:
-                source = citation["source"]
-                if source not in seen_sources:
-                    seen_sources.add(source)
+                key = (citation["source"], citation.get("chunk_id", ""))
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    citation["marker"] = len(unique_citations) + 1
                     unique_citations.append(citation)
 
             self.logger.debug(f"Extracted {len(unique_citations)} unique citations")

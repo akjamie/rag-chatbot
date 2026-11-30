@@ -61,17 +61,17 @@ class ResponseCritic(BaseTool):
                 context=kwargs["context"]
             )
 
-            # 2. If there's feedback, enhance the response
-            enhanced_response = None
-            if feedback:
-                enhanced_response = self._enhance_response(
+            # 2. Score-only by default; only rewrite if explicitly enabled via features.critic_rewrite
+            allow_rewrite = self.config.get_query_config("features.critic_rewrite", False)
+            if feedback and allow_rewrite:
+                return self._enhance_response(
                     user_input=kwargs["user_input"],
                     original_response=kwargs["response"],
                     context=kwargs["context"],
                     feedback=feedback
                 )
 
-            return enhanced_response
+            return kwargs["response"]
 
         except Exception as e:
             self.logger.error(f"Response critic failed: {str(e)}")

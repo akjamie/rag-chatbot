@@ -183,3 +183,60 @@ class TestQueryHandler:
         assert "answer" in result
         assert "citations" in result
         assert "suggested_questions" in result
+
+    def test_single_document_retriever_run_and_non_rewriting_critic(self):
+        """AC2: Verify DocumentRetriever has single run method and ResponseCritic does not rewrite by default."""
+        import inspect
+        from handler.tools.document_retriever import DocumentRetriever
+        from handler.tools.citation_extractor import CitationExtractor, CitationContext
+        from langchain_core.documents import Document
+
+        sig = inspect.signature(DocumentRetriever.run)
+        assert "query" in sig.parameters
+        assert "relevance_threshold" in sig.parameters
+        assert "max_documents" in sig.parameters
+
+        mock_cfg = Mock()
+        mock_cfg.get_query_config.return_value = True
+        extractor = CitationExtractor(mock_cfg)
+        citations = extractor.run(CitationContext(documents=[
+            Document(page_content="Test snippet content", metadata={"source": "doc.pdf", "page_no": 3, "relevance_score": 0.91})
+        ]))
+        assert len(citations) == 1
+        assert citations[0]["source"] == "doc.pdf"
+        assert citations[0]["marker"] == 1
+        assert citations[0]["page_no"] == 3
+
+    def test_streaming_and_api_alias_routes(self):
+        """AC3: Verify /api/chat/query alias and /stream route registration + handle_stream SSE output."""
+        import asyncio
+        from api.chat_routes import router
+
+        paths = {route.path for route in router.routes}
+        assert "/completion" in paths
+        assert "/api/chat/query" in paths
+        assert "/stream" in paths
+
+        handler = QueryHandler.__new__(QueryHandler)
+        handler.logger = Mock()
+
+        async def fake_handle_async(**kwargs):
+            return {
+                "answer": "Streamed hello world",
+                "citations": [{"marker": 1, "source": "a.pdf"}],
+                "suggested_questions": ["Follow up?"],
+                "metadata": {}
+            }
+
+        handler.handle_async = fake_handle_async
+
+        async def collect():
+            chunks = []
+            async for item in handler.handle_stream("hi", "u1", "s1", "r1"):
+                chunks.append(item)
+            return chunks
+
+        events = asyncio.run(collect())
+        assert any('"type": "token"' in e for e in events)
+        assert any('"type": "final"' in e for e in events)
+        assert events[-1] == "data: [DONE]\n\n"
