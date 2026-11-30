@@ -2,7 +2,7 @@ import os
 import traceback
 import json
 import asyncio
-from typing import Dict, Any
+from typing import Dict, Any, Optional, Callable, Awaitable
 
 from pydantic import BaseModel
 
@@ -64,11 +64,28 @@ class QueryHandler:
             return await asyncio.to_thread(self._process_greeting_query, user_input, user_id, session_id, request_id)
         return await self._process_domain_query_async(user_input, user_id, session_id, request_id)
 
-    async def handle_stream(self, user_input: str, user_id: str, session_id: str, request_id: str):
-        """Phase-0 simulated SSE streaming: awaits handle_async then streams chunks.
-        True token-level astream_events streaming is scoped to Phase 2 LangGraph migration.
-        """
+    @staticmethod
+    def _format_sse(event: str, data: Any) -> str:
+        """Format a named SSE frame."""
+        payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        return f"event: {event}\ndata: {payload}\n\n"
+
+    async def handle_stream(
+        self,
+        user_input: str,
+        user_id: str,
+        session_id: str,
+        request_id: str,
+        is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
+    ):
+        """Typed SSE event stream with client disconnect cancellation."""
         try:
+            yield self._format_sse("status", {"step": "processing", "label": "Processing query..."})
+
+            if is_disconnected and await is_disconnected():
+                self.logger.info(f"Client disconnected before processing, request_id:{request_id}")
+                return
+
             result = await self.handle_async(
                 user_input=user_input,
                 user_id=user_id,
@@ -77,21 +94,32 @@ class QueryHandler:
             )
             result_dict = result.to_dict() if hasattr(result, "to_dict") else result
             answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
+            citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
+
+            if is_disconnected and await is_disconnected():
+                self.logger.info(f"Client disconnected after generation, request_id:{request_id}")
+                return
+
+            if citations:
+                yield self._format_sse("citations", {"citations": citations})
 
             if answer:
                 chunk_size = 32
                 for i in range(0, len(answer), chunk_size):
-                    token_event = {"type": "token", "content": answer[i:i + chunk_size]}
-                    yield f"data: {json.dumps(token_event, ensure_ascii=False)}\n\n"
+                    if is_disconnected and await is_disconnected():
+                        self.logger.info(f"Client disconnected mid-stream, request_id:{request_id}")
+                        return
+                    yield self._format_sse("token", {"delta": answer[i:i + chunk_size]})
 
-            final_event = {"type": "final", "data": result_dict, "user_input": user_input}
-            yield f"data: {json.dumps(final_event, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
+            yield self._format_sse("final", {"data": result_dict, "user_input": user_input})
+            yield self._format_sse("done", "[DONE]")
         except Exception as e:
             self.logger.error(f"Error in streaming query processing: {str(e)}\n{traceback.format_exc()}")
-            error_event = {"type": "error", "error_message": "An internal error occurred while streaming the response."}
-            yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
+            yield self._format_sse(
+                "error",
+                {"error_message": "An internal error occurred while streaming the response."}
+            )
+            yield self._format_sse("done", "[DONE]")
 
     async def _process_domain_query_async(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
         """Process domain query asynchronously without duplicating history into user_input."""
@@ -99,6 +127,9 @@ class QueryHandler:
         result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
         response = result.to_dict() if hasattr(result, "to_dict") else result
         answer_text = response.get("answer", "") if isinstance(response, dict) else str(response)
+        citations = response.get("citations", []) if isinstance(response, dict) else []
+        suggested_questions = response.get("suggested_questions", []) if isinstance(response, dict) else []
+        turn_metadata = response.get("metadata", {}) if isinstance(response, dict) else {}
 
         await asyncio.to_thread(
             self.conversation_helper.save_conversation,
@@ -106,7 +137,10 @@ class QueryHandler:
             session_id=session_id,
             request_id=request_id,
             user_input=user_input,
-            response=answer_text
+            response=answer_text,
+            citations=citations,
+            suggested_questions=suggested_questions,
+            turn_metadata=turn_metadata,
         )
         return response
 

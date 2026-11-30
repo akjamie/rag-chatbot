@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from typing import List, Optional
+from pydantic import BaseModel, Field
+from typing import List, Optional, Dict, Any
 
 from config.common_settings import CommonConfig
 from conversation import ChatSession
@@ -26,6 +26,9 @@ class ConversationMessage(BaseModel):
     session_id: str
     user_input: str
     response: str
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    suggested_questions: List[str] = Field(default_factory=list)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     liked: Optional[bool] = None
 
 
@@ -72,6 +75,9 @@ def get_session_history(
                 user_input=msg.user_input,
                 session_id=msg.session_id,
                 response=msg.response,
+                citations=getattr(msg, "citations", None) or [],
+                suggested_questions=getattr(msg, "suggested_questions", None) or [],
+                metadata=getattr(msg, "turn_metadata", None) or {},
                 liked=msg.liked
             ) for msg in histories
         ]

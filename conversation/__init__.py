@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, Boolean, Text, BigInteger
+from sqlalchemy import Column, String, DateTime, Boolean, Text, JSON
 from sqlalchemy.orm import declarative_base
 from pydantic import BaseModel
 
@@ -13,6 +13,9 @@ class ConversationHistory(Base):
     request_id = Column(String(128), nullable=False)
     user_input = Column(Text, nullable=False)
     response = Column(Text, nullable=False)
+    citations = Column(JSON, nullable=True, default=list)
+    suggested_questions = Column(JSON, nullable=True, default=list)
+    turn_metadata = Column(JSON, nullable=True, default=dict)
     liked = Column(Boolean, nullable=True)
     created_at = Column(DateTime, nullable=False)
     modified_at = Column(DateTime, nullable=False)
