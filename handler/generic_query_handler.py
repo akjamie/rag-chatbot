@@ -56,19 +56,51 @@ class QueryHandler:
         else:  # UNKNOWN
             return self._process_domain_query(user_input, user_id, session_id, request_id)
 
-    async def handle_async(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
+    async def handle_async(
+        self,
+        user_input: str,
+        user_id: str,
+        session_id: str,
+        request_id: str,
+        persist: bool = True,
+    ) -> Dict[str, Any]:
         """Async handler for FastAPI endpoints (offloads sync LLM/DB calls to threadpool)."""
         self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
         route = await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
         if route == "GREETING":
             return await asyncio.to_thread(self._process_greeting_query, user_input, user_id, session_id, request_id)
-        return await self._process_domain_query_async(user_input, user_id, session_id, request_id)
+        return await self._process_domain_query_async(
+            user_input, user_id, session_id, request_id, persist=persist
+        )
 
     @staticmethod
     def _format_sse(event: str, data: Any) -> str:
-        """Format a named SSE frame."""
-        payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        """Format a named SSE frame with JSON payload."""
+        payload = json.dumps(data, ensure_ascii=False)
         return f"event: {event}\ndata: {payload}\n\n"
+
+    async def _persist_cancelled_turn(
+        self,
+        user_id: str,
+        session_id: str,
+        request_id: str,
+        user_input: str,
+        partial_answer: str = "",
+    ) -> None:
+        """Persist a cancelled/aborted turn so session reload matches client state."""
+        if not hasattr(self, "conversation_helper") or not self.conversation_helper:
+            return
+        await asyncio.to_thread(
+            self.conversation_helper.save_conversation,
+            user_id=user_id,
+            session_id=session_id,
+            request_id=request_id,
+            user_input=user_input,
+            response=partial_answer,
+            citations=[],
+            suggested_questions=[],
+            turn_metadata={"status": "cancelled"},
+        )
 
     async def handle_stream(
         self,
@@ -78,70 +110,131 @@ class QueryHandler:
         request_id: str,
         is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
     ):
-        """Typed SSE event stream with client disconnect cancellation."""
+        """Typed SSE event stream (Phase-0 simulated token chunks) with real task cancellation."""
+        persisted = False
+        task = None
         try:
-            yield self._format_sse("status", {"step": "processing", "label": "Processing query..."})
+            yield self._format_sse("status", {"step": "routing", "label": "Routing query..."})
 
             if is_disconnected and await is_disconnected():
-                self.logger.info(f"Client disconnected before processing, request_id:{request_id}")
+                await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
                 return
 
-            result = await self.handle_async(
-                user_input=user_input,
-                user_id=user_id,
-                session_id=session_id,
-                request_id=request_id
+            yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
+            task = asyncio.create_task(
+                self.handle_async(
+                    user_input=user_input,
+                    user_id=user_id,
+                    session_id=session_id,
+                    request_id=request_id,
+                    persist=False,
+                )
             )
+
+            while not task.done():
+                if is_disconnected and await is_disconnected():
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                    await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
+                    self.logger.info(f"Cancelled in-flight task on client disconnect, request_id:{request_id}")
+                    return
+                done, _ = await asyncio.wait({task}, timeout=0.05)
+                if done:
+                    break
+
+            result = await task
             result_dict = result.to_dict() if hasattr(result, "to_dict") else result
             answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
             citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
-
-            if is_disconnected and await is_disconnected():
-                self.logger.info(f"Client disconnected after generation, request_id:{request_id}")
-                return
+            suggested_questions = result_dict.get("suggested_questions", []) if isinstance(result_dict, dict) else []
+            turn_metadata = dict(result_dict.get("metadata", {})) if isinstance(result_dict, dict) else {}
 
             if citations:
                 yield self._format_sse("citations", {"citations": citations})
 
+            yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
+            streamed_parts = []
             if answer:
                 chunk_size = 32
-                for i in range(0, len(answer), chunk_size):
-                    if is_disconnected and await is_disconnected():
+                for idx, i in enumerate(range(0, len(answer), chunk_size)):
+                    if idx % 4 == 0 and is_disconnected and await is_disconnected():
+                        await self._persist_cancelled_turn(
+                            user_id, session_id, request_id, user_input, "".join(streamed_parts)
+                        )
                         self.logger.info(f"Client disconnected mid-stream, request_id:{request_id}")
                         return
-                    yield self._format_sse("token", {"delta": answer[i:i + chunk_size]})
+                    chunk = answer[i:i + chunk_size]
+                    streamed_parts.append(chunk)
+                    yield self._format_sse("token", {"delta": chunk})
+
+            turn_metadata.setdefault("status", "completed")
+            if hasattr(self, "conversation_helper") and self.conversation_helper:
+                await asyncio.to_thread(
+                    self.conversation_helper.save_conversation,
+                    user_id=user_id,
+                    session_id=session_id,
+                    request_id=request_id,
+                    user_input=user_input,
+                    response=answer,
+                    citations=citations,
+                    suggested_questions=suggested_questions,
+                    turn_metadata=turn_metadata,
+                )
+                persisted = True
 
             yield self._format_sse("final", {"data": result_dict, "user_input": user_input})
-            yield self._format_sse("done", "[DONE]")
+            yield self._format_sse("done", {})
+        except asyncio.CancelledError:
+            if task and not task.done():
+                task.cancel()
+            raise
         except Exception as e:
+            if task and not task.done():
+                task.cancel()
             self.logger.error(f"Error in streaming query processing: {str(e)}\n{traceback.format_exc()}")
             yield self._format_sse(
                 "error",
-                {"error_message": "An internal error occurred while streaming the response."}
+                {
+                    "error_message": "An internal error occurred while streaming the response.",
+                    "request_id": request_id,
+                    "persisted": persisted,
+                },
             )
-            yield self._format_sse("done", "[DONE]")
+            yield self._format_sse("done", {})
 
-    async def _process_domain_query_async(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
+    async def _process_domain_query_async(
+        self,
+        user_input: str,
+        user_id: str,
+        session_id: str,
+        request_id: str,
+        persist: bool = True,
+    ) -> Dict[str, Any]:
         """Process domain query asynchronously without duplicating history into user_input."""
         agent = ReActAgent(self.llm, self.config)
         result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
         response = result.to_dict() if hasattr(result, "to_dict") else result
-        answer_text = response.get("answer", "") if isinstance(response, dict) else str(response)
-        citations = response.get("citations", []) if isinstance(response, dict) else []
-        suggested_questions = response.get("suggested_questions", []) if isinstance(response, dict) else []
-        turn_metadata = response.get("metadata", {}) if isinstance(response, dict) else {}
+        if persist:
+            answer_text = response.get("answer", "") if isinstance(response, dict) else str(response)
+            citations = response.get("citations", []) if isinstance(response, dict) else []
+            suggested_questions = response.get("suggested_questions", []) if isinstance(response, dict) else []
+            turn_metadata = dict(response.get("metadata", {})) if isinstance(response, dict) else {}
+            turn_metadata.setdefault("status", "completed")
 
-        await asyncio.to_thread(
-            self.conversation_helper.save_conversation,
-            user_id=user_id,
-            session_id=session_id,
-            request_id=request_id,
-            user_input=user_input,
-            response=answer_text,
-            citations=citations,
-            suggested_questions=suggested_questions,
-            turn_metadata=turn_metadata,
-        )
+            await asyncio.to_thread(
+                self.conversation_helper.save_conversation,
+                user_id=user_id,
+                session_id=session_id,
+                request_id=request_id,
+                user_input=user_input,
+                response=answer_text,
+                citations=citations,
+                suggested_questions=suggested_questions,
+                turn_metadata=turn_metadata,
+            )
         return response
 
     def _process_domain_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:

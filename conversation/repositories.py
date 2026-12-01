@@ -4,13 +4,19 @@ from datetime import datetime, UTC
 from sqlalchemy.sql import text
 
 from config.database.repository import BaseRepository
-from conversation import ConversationHistory, ChatSession
+from conversation import ConversationHistory, ChatSession, ensure_conversation_history_schema
 from utils.id_util import get_id
+
+_VERIFIED_ENGINES: set[int] = set()
 
 
 class ConversationHistoryRepository(BaseRepository[ConversationHistory]):
     def __init__(self, db_manager):
         super().__init__(db_manager, ConversationHistory)
+        engine = getattr(db_manager, "engine", None)
+        if engine is not None and id(engine) not in _VERIFIED_ENGINES:
+            ensure_conversation_history_schema(engine)
+            _VERIFIED_ENGINES.add(id(engine))
 
     def _get_model_class(self) -> type:
         return ConversationHistory
@@ -58,9 +64,9 @@ class ConversationHistoryRepository(BaseRepository[ConversationHistory]):
             request_id=db_obj.request_id,
             user_input=db_obj.user_input,
             response=db_obj.response,
-            citations=getattr(db_obj, "citations", None) or [],
-            suggested_questions=getattr(db_obj, "suggested_questions", None) or [],
-            turn_metadata=getattr(db_obj, "turn_metadata", None) or {},
+            citations=db_obj.citations or [],
+            suggested_questions=db_obj.suggested_questions or [],
+            turn_metadata=db_obj.turn_metadata or {},
             created_at=db_obj.created_at,
             is_deleted=db_obj.is_deleted,
             modified_at=db_obj.modified_at,

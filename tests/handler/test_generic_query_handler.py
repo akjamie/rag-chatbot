@@ -364,7 +364,7 @@ class TestQueryHandler:
         err_events = asyncio.run(collect_err())
         assert not any("secret_db_password_leak" in e for e in err_events)
         assert any(e.startswith("event: error\n") for e in err_events)
-        assert err_events[-1] == "event: done\ndata: [DONE]\n\n"
+        assert err_events[-1] == "event: done\ndata: {}\n\n"
 
         # Verify real FastAPI TestClient calls on /api/chat/query and /stream
         test_app = FastAPI()

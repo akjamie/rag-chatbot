@@ -3,7 +3,7 @@ from typing import List, Optional, Dict, Any
 
 from config.common_settings import CommonConfig
 from conversation import ChatSession
-from fastapi import APIRouter, HTTPException, Query, Body
+from fastapi import APIRouter, HTTPException, Query, Body, Header
 from conversation.conversation_history_helper import ConversationHistoryHelper
 import traceback
 
@@ -20,13 +20,26 @@ class ChatSessionResponse(BaseModel):
     sessions: List[ChatSession]
 
 
+class Citation(BaseModel):
+    marker: int = 1
+    doc_id: Optional[str] = ""
+    chunk_id: Optional[str] = ""
+    title: Optional[str] = ""
+    source: str
+    page_no: Optional[int] = None
+    heading_path: List[str] = Field(default_factory=list)
+    snippet: Optional[str] = ""
+    score: Optional[float] = None
+    last_validated: Optional[str] = None
+
+
 # New response models for session history
 class ConversationMessage(BaseModel):
     request_id: str
     session_id: str
     user_input: str
     response: str
-    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    citations: List[Citation] = Field(default_factory=list)
     suggested_questions: List[str] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
     liked: Optional[bool] = None
@@ -64,8 +77,11 @@ def get_chat_histories(user_id: str):
 def get_session_history(
         user_id: str,
         session_id: str,
-        limit: int = Query(default=10, gt=0)
+        limit: int = Query(default=10, gt=0),
+        x_user_id: Optional[str] = Header(default=None),
 ):
+    if x_user_id and x_user_id != user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: user_id mismatch")
     try:
         helper = ConversationHistoryHelper(ConversationHistoryRepository(base_config.get_db_manager()))
         histories = helper.get_conversation_history(user_id, session_id, limit)
@@ -75,9 +91,9 @@ def get_session_history(
                 user_input=msg.user_input,
                 session_id=msg.session_id,
                 response=msg.response,
-                citations=getattr(msg, "citations", None) or [],
-                suggested_questions=getattr(msg, "suggested_questions", None) or [],
-                metadata=getattr(msg, "turn_metadata", None) or {},
+                citations=msg.citations or [],
+                suggested_questions=msg.suggested_questions or [],
+                metadata=msg.turn_metadata or {},
                 liked=msg.liked
             ) for msg in histories
         ]
