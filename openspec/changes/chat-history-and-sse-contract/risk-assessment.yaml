@@ -1,0 +1,71 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-11-30T14:35:43.631Z
+# Change: chat-history-and-sse-contract (seq: 3)
+
+schema_version: 1
+change_id: chat-history-and-sse-contract
+seq: 3
+prev_hash: 782332626f24ac0eb32b169aa0387219b47f87903d14d57c2fd0211b5458838e
+timestamp: 2026-11-30T14:35:43.631Z
+actor:
+  type: system
+  id: asdlc
+stage: impl
+role: primary
+compared_to: null
+status: ready
+verdict: ok
+defaulted_cause: null
+change_type: chore
+source:
+  base_sha: main
+  head_sha: HEAD
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L1
+  confidence: high
+vectors:
+  v1_intent:
+    level: L0
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence:
+      - id: V1_AI_TEST_EVALUATION
+        kind: scanner_result
+        signal: soft
+        summary: "Deterministic Heuristic Baseline: Change is strictly confined to test
+          suites, mocks, and test assertions."
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+  v3_topology:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+governance:
+  workflow_mode: single-pr
+  spec_approval: automatic
+  implementation_review: ai+human
+  auto_approval: disabled
+  mode: supervised
+reason_codes: []
+observations: []
+transition:
+  from_level: L1
+  to_level: L1
+  direction: same
+  triggers: []
+hash: 5c5387eb79aebf759851bda9cc630521c6d622afa4f370841d61ca26020c7778

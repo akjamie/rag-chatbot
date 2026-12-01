@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import time
 
 from fastapi import FastAPI, Request
@@ -92,7 +93,7 @@ async def lifespan(app: FastAPI):
         # Startup
         logger.info("Initializing application...")
 
-        # Initialize config and setup proxy first
+        # Initialize config, MDC, and proxy
         setup_mdc()
         proxy_result = await base_config.asetup_proxy()
         logger.info(f"Proxy setup {'enabled' if proxy_result else 'disabled'}")

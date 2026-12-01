@@ -1,5 +1,5 @@
 from datetime import datetime, UTC
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 import traceback
 
 from conversation import ConversationHistory, ChatSession
@@ -18,7 +18,10 @@ class ConversationHistoryHelper:
                          session_id: str,
                          request_id: str,
                          user_input: str,
-                         response: str) -> ConversationHistory:
+                         response: str,
+                         citations: Optional[List[Dict[str, Any]]] = None,
+                         suggested_questions: Optional[List[str]] = None,
+                         turn_metadata: Optional[Dict[str, Any]] = None) -> ConversationHistory:
         conversation = ConversationHistory(
             id=get_id(),
             user_id=user_id,
@@ -26,6 +29,9 @@ class ConversationHistoryHelper:
             request_id=request_id,
             user_input=user_input,
             response=response,
+            citations=citations if citations is not None else [],
+            suggested_questions=suggested_questions if suggested_questions is not None else [],
+            turn_metadata=turn_metadata if turn_metadata is not None else {},
             created_at=datetime.now(UTC),
             modified_at=datetime.now(UTC),
             created_by=user_id,

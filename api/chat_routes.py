@@ -1,7 +1,7 @@
 import traceback
 from typing import Any, Dict
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
@@ -78,12 +78,13 @@ async def process_query(
 @router.post("/stream")
 async def stream_query(
         request: QueryRequest,
+        raw_request: Request,
         x_user_id: str = Header(...),
         x_session_id: str = Header(default=None),
         x_request_id: str = Header(default=None),
         authorization: str | None = Header(default=None)
 ):
-    """Stream chat completion responses"""
+    """Stream typed chat completion SSE responses"""
     logger.info(f"Received streaming query: {request.user_input}")
 
     try:
@@ -98,7 +99,8 @@ async def stream_query(
                 user_input=request.user_input,
                 user_id=x_user_id,
                 session_id=x_session_id,
-                request_id=x_request_id
+                request_id=x_request_id,
+                is_disconnected=raw_request.is_disconnected,
             ),
             media_type='text/event-stream',
             headers={
