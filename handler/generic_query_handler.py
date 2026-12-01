@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from conversation.conversation_history_helper import ConversationHistoryHelper
 from conversation.repositories import ConversationHistoryRepository
 from handler.agent.react_agent import ReActAgent, QueryResponse
+from observability.otel_tracer import RAGTracer
 from utils.logging_util import logger
 from utils.prompt_loader import load_txt_prompt
 
@@ -32,6 +33,7 @@ class QueryHandler:
         self.logger = logger
         self.conversation_helper = ConversationHistoryHelper(
             ConversationHistoryRepository(self.config.get_db_manager()))
+        self.tracer = RAGTracer.from_config(self.config)
 
         # Use absolute path for loading prompts
         prompt_path = os.path.join(PROJECT_ROOT, "handler", "prompts", "semantic_route.txt")
@@ -66,12 +68,15 @@ class QueryHandler:
     ) -> Dict[str, Any]:
         """Async handler for FastAPI endpoints (offloads sync LLM/DB calls to threadpool)."""
         self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
-        route = await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
+        tracer = getattr(self, "tracer", None) or RAGTracer(providers=["none"])
+        with tracer.trace_span("route", {"user_id": user_id, "session_id": session_id or "", "request_id": request_id or ""}):
+            route = await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
         if route == "GREETING":
             return await asyncio.to_thread(self._process_greeting_query, user_input, user_id, session_id, request_id)
-        return await self._process_domain_query_async(
-            user_input, user_id, session_id, request_id, persist=persist
-        )
+        with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
+            return await self._process_domain_query_async(
+                user_input, user_id, session_id, request_id, persist=persist
+            )
 
     @staticmethod
     def _format_sse(event: str, data: Any) -> str:

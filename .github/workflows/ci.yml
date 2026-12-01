@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run unit & integration tests
+        run: |
+          pytest tests/handler/ tests/conversation/ tests/eval/ tests/config/test_common_settings.py tests/config/test_dependencies.py -v
+      - name: Run Six-Layer Eval regression gate
+        run: |
+          python scripts/run_eval_gate.py --max-regression 0.02
