@@ -1,7 +1,7 @@
 import concurrent.futures
 import re
 import traceback
-from typing import List
+from typing import Any, Dict, List, Optional
 
 from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi
@@ -14,6 +14,33 @@ from handler.tools.query_expander import QueryExpander
 from utils.logging_util import logger
 
 _RETRIEVER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+
+
+def build_qdrant_acl_filter(user_context: Optional[Dict[str, Any]] = None):
+    """Build Qdrant pre-filter enforcing status=='INDEXED' and ACL/tier/sensitivity."""
+    if not user_context:
+        return None
+    from qdrant_client.http.models import FieldCondition, Filter, MatchAny, MatchValue
+
+    must_conditions = [
+        FieldCondition(key="metadata.status", match=MatchValue(value="INDEXED"))
+    ]
+    acl_groups = user_context.get("acl_groups")
+    if acl_groups:
+        must_conditions.append(
+            FieldCondition(key="metadata.acl_groups", match=MatchAny(any=list(acl_groups)))
+        )
+    sensitivities = user_context.get("allowed_sensitivities")
+    if sensitivities:
+        must_conditions.append(
+            FieldCondition(key="metadata.sensitivity", match=MatchAny(any=list(sensitivities)))
+        )
+    allowed_tiers = user_context.get("allowed_tiers")
+    if allowed_tiers:
+        must_conditions.append(
+            FieldCondition(key="metadata.tier", match=MatchAny(any=list(allowed_tiers)))
+        )
+    return Filter(must=must_conditions)
 
 
 class DocumentRetriever(BaseTool):
@@ -111,6 +138,7 @@ class DocumentRetriever(BaseTool):
                 else kwargs.get("relevance_threshold", self.config.get_query_config("search.relevance_threshold", self.relevance_threshold))
             )
 
+            user_context = kwargs.get("user_context")
             with tracer.trace_span("retrieve", {"rag.query.length": len(query), "rag.retrieval.max_k": max_documents}) as retrieve_span:
                 # 1. Query Expansion
                 expanded_queries = self.query_expander.expand_query(query)
@@ -128,7 +156,7 @@ class DocumentRetriever(BaseTool):
                         and hasattr(self.vectorstore, "client")
                         and hasattr(self.vectorstore, "collection_name")
                     ):
-                        return self._hybrid_qdrant_search(q, max_documents)
+                        return self._hybrid_qdrant_search(q, max_documents, user_context=user_context)
                     results = self.vectorstore.similarity_search_with_score(
                         query=q,
                         k=max_documents
@@ -281,17 +309,37 @@ class DocumentRetriever(BaseTool):
             self.hybrid_encoder = encoder
         return encoder
 
-    def _hybrid_qdrant_search(self, query: str, k: int) -> List[Document]:
+    def search_graph(self, query: str, max_documents: int = 5) -> List[Document]:
+        """On-demand Neo4j graph retrieval for multi-hop agentic queries."""
+        helper = getattr(self, "graph_store_helper", None)
+        if helper is None:
+            return []
+        try:
+            docs = helper.find_related_chunks(query, max_documents)
+            for doc in docs or []:
+                doc.metadata.setdefault("relevance_score", doc.metadata.get("vector_score", 0.75))
+            return docs or []
+        except Exception as exc:
+            self.logger.warning(f"On-demand graph search skipped: {exc}")
+            return []
+
+    def _hybrid_qdrant_search(
+        self,
+        query: str,
+        k: int,
+        user_context: Optional[Dict[str, Any]] = None,
+    ) -> List[Document]:
         """Run Qdrant named dense + sparse Prefetch with native Fusion.RRF."""
         from qdrant_client.http.models import Fusion, FusionQuery, Prefetch, SparseVector
 
         encoder = self._get_hybrid_encoder()
         vec = encoder.encode_query(query)
         prefetch_limit = max(k * 2, 10)
-        res = self.vectorstore.client.query_points(
-            collection_name=self.vectorstore.collection_name,
-            prefetch=[
-                Prefetch(query=vec["dense"], using="dense", limit=prefetch_limit),
+        qdrant_filter = build_qdrant_acl_filter(user_context)
+        query_kwargs: Dict[str, Any] = {
+            "collection_name": self.vectorstore.collection_name,
+            "prefetch": [
+                Prefetch(query=vec["dense"], using="dense", limit=prefetch_limit, filter=qdrant_filter),
                 Prefetch(
                     query=SparseVector(
                         indices=vec["sparse"]["indices"],
@@ -299,12 +347,16 @@ class DocumentRetriever(BaseTool):
                     ),
                     using="sparse",
                     limit=prefetch_limit,
+                    filter=qdrant_filter,
                 ),
             ],
-            query=FusionQuery(fusion=Fusion.RRF),
-            limit=k,
-            with_payload=True,
-        )
+            "query": FusionQuery(fusion=Fusion.RRF),
+            "limit": k,
+            "with_payload": True,
+        }
+        if qdrant_filter is not None:
+            query_kwargs["query_filter"] = qdrant_filter
+        res = self.vectorstore.client.query_points(**query_kwargs)
         points = getattr(res, "points", res) or []
         docs: List[Document] = []
         for point in points:

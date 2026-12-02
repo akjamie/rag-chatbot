@@ -1,0 +1,11 @@
+schema: agentic-repo-change
+created: 2026-12-02
+requirement: "Add Adaptive-RAG complexity router, zero-LLM CRAG cross-encoder evaluator, bounded multi-hop loop, search_graph tool, and ACL pre-filtering"
+grillMode: "none"
+changeType: "feature"
+workflowMode: "spec-first"
+governanceMode: "supervised"
+level: "L3"
+levelReason: "bounded local module change"
+status: ready_for_impl
+escalatedInImpl: "true"
