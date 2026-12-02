@@ -47,7 +47,9 @@ def test_langgraph_rag_agent_executes_and_checkpoints():
     assert result["refusal"] is None
     assert result["confidence"] == 0.91
     assert result["trace_summary"]["engine"] == "langgraph"
-    assert result["trace_summary"]["nodes"] == ["retrieve", "generate", "postprocess"]
+    assert set(["retrieve", "generate", "postprocess"]).issubset(
+        set(result["trace_summary"]["nodes"])
+    )
 
     # Verify thread state was persisted in checkpointer
     saved = agent.checkpointer.get({"configurable": {"thread_id": "s-lg-1"}})

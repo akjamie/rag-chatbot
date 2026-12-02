@@ -1,4 +1,4 @@
-"""LangGraph StateGraph RAG agent replacing legacy ReActAgent."""
+"""LangGraph StateGraph RAG agent with Adaptive-RAG routing, zero-LLM CRAG, and bounded multi-hop."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from config.common_settings import CommonConfig
+from handler.agent.adaptive_router import classify_query_route, evaluate_retrieval_crag
 from handler.tools.citation_extractor import CitationContext, CitationExtractor
 from handler.tools.document_retriever import DocumentRetriever
 from handler.tools.suggested_questions_generator import QuestionContext, SuggestedQuestionsGenerator
@@ -25,10 +26,16 @@ from utils.logging_util import logger
 class RAGState(TypedDict, total=False):
     messages: Annotated[List[AnyMessage], add_messages]
     query: str
+    active_query: str
     user_id: str
     session_id: str
     request_id: str
     strict_grounding: bool
+    user_context: Optional[Dict[str, Any]]
+    route: str
+    hop_count: int
+    max_hops: int
+    crag_verdict: str
     documents: List[Dict[str, Any]]
     answer: str
     citations: List[Dict[str, Any]]
@@ -74,7 +81,7 @@ def _deserialize_doc(item: Dict[str, Any]) -> Document:
 
 
 class LangGraphRAGAgent:
-    """LangGraph StateGraph pipeline: retrieve -> generate -> postprocess."""
+    """LangGraph StateGraph pipeline: route -> retrieve -> crag_eval -> (refine) -> generate -> postprocess."""
 
     def __init__(
         self,
@@ -120,28 +127,108 @@ class LangGraphRAGAgent:
 
     def _compile_graph(self):
         builder = StateGraph(RAGState)
+        builder.add_node("route", self._node_route)
         builder.add_node("retrieve", self._node_retrieve)
+        builder.add_node("crag_eval", self._node_crag_eval)
+        builder.add_node("refine", self._node_refine)
         builder.add_node("generate", self._node_generate)
         builder.add_node("postprocess", self._node_postprocess)
 
-        builder.add_edge(START, "retrieve")
-        builder.add_edge("retrieve", "generate")
+        builder.add_edge(START, "route")
+        builder.add_conditional_edges(
+            "route",
+            lambda s: "generate" if s.get("route") == "direct" else "retrieve",
+            {"generate": "generate", "retrieve": "retrieve"},
+        )
+        builder.add_edge("retrieve", "crag_eval")
+        builder.add_conditional_edges(
+            "crag_eval",
+            self._route_after_crag,
+            {"refine": "refine", "generate": "generate"},
+        )
+        builder.add_edge("refine", "retrieve")
         builder.add_edge("generate", "postprocess")
         builder.add_edge("postprocess", END)
         return builder.compile(checkpointer=self.checkpointer)
 
+    @staticmethod
+    def _route_after_crag(state: RAGState) -> str:
+        verdict = state.get("crag_verdict", "correct")
+        hop_count = int(state.get("hop_count", 0))
+        max_hops = min(int(state.get("max_hops", 4)), 4)
+        if verdict != "correct" and state.get("route") == "agentic" and hop_count < max_hops:
+            return "refine"
+        return "generate"
+
+    async def _node_route(self, state: RAGState) -> Dict[str, Any]:
+        override = None
+        if self.config is not None and hasattr(self.config, "get_query_config"):
+            raw = self.config.get_query_config("routing.mode", None)
+            if isinstance(raw, str):
+                override = raw
+        route = classify_query_route(state["query"], override_mode=override)
+        return {
+            "route": route,
+            "active_query": state["query"],
+            "hop_count": 0,
+            "max_hops": min(int(state.get("max_hops", 4)), 4),
+            "documents": [] if route == "direct" else state.get("documents", []),
+        }
+
     async def _node_retrieve(self, state: RAGState) -> Dict[str, Any]:
-        query = state["query"]
+        query = state.get("active_query") or state["query"]
+        user_context = state.get("user_context")
         with self.tracer.trace_span("langgraph.retrieve", {"rag.query.length": len(query)}):
-            docs = await asyncio.to_thread(self.retriever.run, query=query)
-        serialized = [_serialize_doc(d) for d in (docs or [])]
+            kwargs: Dict[str, Any] = {"query": query}
+            if user_context is not None:
+                kwargs["user_context"] = user_context
+            docs = await asyncio.to_thread(self.retriever.run, **kwargs)
+
+        existing = list(state.get("documents") or []) if state.get("hop_count", 0) > 0 else []
+        serialized = existing + [_serialize_doc(d) for d in (docs or [])]
         return {"documents": serialized}
+
+    async def _node_crag_eval(self, state: RAGState) -> Dict[str, Any]:
+        docs = state.get("documents") or []
+        verdict = evaluate_retrieval_crag(docs)
+        return {"crag_verdict": verdict}
+
+    async def _node_refine(self, state: RAGState) -> Dict[str, Any]:
+        next_hop = int(state.get("hop_count", 0)) + 1
+        query = state["query"]
+        suffixes = ("details", "related concepts", "supporting evidence", "summary")
+        suffix = suffixes[min(next_hop - 1, len(suffixes) - 1)]
+        existing = list(state.get("documents") or [])
+        seen = {
+            (d.get("metadata", {}).get("doc_id") or "", d.get("page_content", "")[:80])
+            for d in existing
+        }
+        if hasattr(self.retriever, "search_graph"):
+            user_context = state.get("user_context")
+            try:
+                graph_docs = await asyncio.to_thread(
+                    self.retriever.search_graph, query, user_context=user_context
+                )
+            except TypeError:
+                graph_docs = await asyncio.to_thread(self.retriever.search_graph, query)
+            for d in graph_docs or []:
+                ser = _serialize_doc(d)
+                key = (ser.get("metadata", {}).get("doc_id") or "", ser.get("page_content", "")[:80])
+                if key not in seen:
+                    seen.add(key)
+                    existing.append(ser)
+        return {
+            "hop_count": next_hop,
+            "active_query": f"{query} {suffix}",
+            "documents": existing,
+        }
 
     async def _node_generate(self, state: RAGState) -> Dict[str, Any]:
         docs = state.get("documents") or []
         strict = bool(state.get("strict_grounding", False))
+        route = state.get("route", "fast")
 
-        if strict and not docs:
+        if route != "direct" and strict and (not docs or state.get("crag_verdict") == "incorrect"):
             refusal = {
                 "code": "INSUFFICIENT_EVIDENCE",
                 "reason": "Insufficient verified evidence in knowledge base sources.",
@@ -252,9 +339,20 @@ class LangGraphRAGAgent:
             except Exception as exc:
                 self.logger.debug(f"SuggestedQuestionsGenerator skipped: {exc}")
 
+        route = state.get("route", "fast")
+        hop_count = int(state.get("hop_count", 0))
+        if route == "direct":
+            nodes = ["route", "generate", "postprocess"]
+        elif hop_count > 0:
+            nodes = ["route", "retrieve", "crag_eval", "refine", "generate", "postprocess"]
+        else:
+            nodes = ["route", "retrieve", "crag_eval", "generate", "postprocess"]
         trace_summary = {
             "engine": "langgraph",
-            "nodes": ["retrieve", "generate", "postprocess"],
+            "route": route,
+            "hop_count": int(state.get("hop_count", 0)),
+            "crag_verdict": state.get("crag_verdict", "skipped" if route == "direct" else "correct"),
+            "nodes": nodes,
             "doc_count": len(docs),
             "request_id": state.get("request_id", ""),
         }
@@ -272,6 +370,8 @@ class LangGraphRAGAgent:
         session_id: str = "",
         request_id: str = "",
         strict_grounding: Optional[bool] = None,
+        user_context: Optional[Dict[str, Any]] = None,
+        max_hops: int = 4,
     ) -> Dict[str, Any]:
         await self._ensure_checkpointer_ready()
         if strict_grounding is None:
@@ -286,6 +386,8 @@ class LangGraphRAGAgent:
             "session_id": session_id,
             "request_id": request_id,
             "strict_grounding": strict_grounding,
+            "user_context": user_context,
+            "max_hops": min(max_hops, 4),
         }
         final_state = await self.graph.ainvoke(initial_state, config=config)
         return {
@@ -313,6 +415,8 @@ class LangGraphRAGAgent:
         session_id: str = "",
         request_id: str = "",
         strict_grounding: Optional[bool] = None,
+        user_context: Optional[Dict[str, Any]] = None,
+        max_hops: int = 4,
     ):
         await self._ensure_checkpointer_ready()
         if strict_grounding is None:
@@ -327,6 +431,8 @@ class LangGraphRAGAgent:
             "session_id": session_id,
             "request_id": request_id,
             "strict_grounding": strict_grounding,
+            "user_context": user_context,
+            "max_hops": min(max_hops, 4),
         }
         async for event in self.graph.astream_events(initial_state, config=config, version="v2"):
             yield event

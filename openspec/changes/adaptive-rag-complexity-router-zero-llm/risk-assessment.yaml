@@ -1,0 +1,87 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-12-02T13:33:11.894Z
+# Change: adaptive-rag-complexity-router-zero-llm (seq: 3)
+
+schema_version: 1
+change_id: adaptive-rag-complexity-router-zero-llm
+seq: 3
+prev_hash: 4668f291b423b625d3d033026a33b96b20f3c3ead815270f968dc2f479c25529
+timestamp: 2026-12-02T13:33:11.894Z
+actor:
+  type: system
+  id: asdlc
+stage: impl
+role: primary
+compared_to: null
+status: ready
+verdict: escalated
+defaulted_cause: null
+change_type: feature
+source:
+  base_sha: main
+  head_sha: HEAD
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L3
+  confidence: high
+vectors:
+  v1_intent:
+    level: L1
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L3
+    confidence: high
+    evidence:
+      - id: V2_HARD_GOV_PLANE
+        kind: rule_hit
+        rule_id: HARD_GOV_PLANE
+        signal: hard
+        summary: Modifies core Agent governance constitution or agent instructions
+          (.agents/skills/asdlc-approve/SKILL.md,
+          .agents/skills/asdlc-impl-review/SKILL.md,
+          .agents/skills/asdlc-intake/SKILL.md)
+        source: .agents/skills/asdlc-approve/SKILL.md
+    unresolved: []
+    mandatory_human_review: true
+    no_signal: false
+  v3_topology:
+    level: L2
+    confidence: high
+    evidence:
+      - id: V3_HARD_API_CONTRACT
+        kind: rule_hit
+        rule_id: HARD_API_CONTRACT
+        signal: hard
+        summary: Modifies public API contracts, controllers, routers, or schemas (Spring
+          Boot, FastAPI, NestJS, Go, Proto, OpenAPI)
+          (handler/agent/adaptive_router.py)
+        source: handler/agent/adaptive_router.py
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+governance:
+  workflow_mode: spec-first
+  spec_approval: human
+  implementation_review: ai+human
+  auto_approval: disabled
+  mode: supervised
+reason_codes:
+  - ESCALATED_IN_IMPL
+  - HARD_RULE_HIT
+  - SECURITY_BOUNDARY_POSSIBLE
+observations: []
+transition:
+  from_level: L1
+  to_level: L3
+  direction: up
+  triggers:
+    - Level escalated from L1 to L3
+hash: 78c9c0bb0bf17c856538b9ab8e8a3558d1a33db343f94297450520a9e96d699e
