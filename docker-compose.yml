@@ -43,15 +43,31 @@ services:
     image: neo4j:5-community
     container_name: rag-chatbot-neo4j
     environment:
-      NEO4J_AUTH: ${NEO4J_AUTH:-neo4j/devneo4jpass}
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-devneo4jpass}
     ports:
       - "127.0.0.1:7474:7474"
       - "127.0.0.1:7687:7687"
     volumes:
       - neo4j_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      test: ["CMD-SHELL", "cypher-shell -u ${NEO4J_USER:-neo4j} -p ${NEO4J_PASSWORD:-devneo4jpass} 'RETURN 1' || exit 1"]
       interval: 10s
+      timeout: 5s
+      retries: 5
+
+  langfuse-db:
+    image: postgres:16-alpine
+    container_name: rag-chatbot-langfuse-db
+    profiles: ["observability"]
+    environment:
+      POSTGRES_USER: ${LANGFUSE_PG_USER:-langfuse}
+      POSTGRES_PASSWORD: ${LANGFUSE_PG_PASSWORD:-devlangfusepass}
+      POSTGRES_DB: ${LANGFUSE_PG_DB:-langfuse}
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-langfuse}"]
+      interval: 5s
       timeout: 5s
       retries: 5
 
@@ -60,10 +76,10 @@ services:
     container_name: rag-chatbot-langfuse
     profiles: ["observability"]
     depends_on:
-      postgres:
+      langfuse-db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-devpostgrespass}@postgres:5432/${POSTGRES_DB:-rag_chatbot}
+      DATABASE_URL: postgresql://${LANGFUSE_PG_USER:-langfuse}:${LANGFUSE_PG_PASSWORD:-devlangfusepass}@langfuse-db:5432/${LANGFUSE_PG_DB:-langfuse}
       NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-devnextauthsecret}
       SALT: ${LANGFUSE_SALT:-devlangfusesalt}
       NEXTAUTH_URL: http://localhost:3000
@@ -75,3 +91,4 @@ volumes:
   redis_data:
   qdrant_data:
   neo4j_data:
+  langfuse_postgres_data:

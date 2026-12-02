@@ -147,7 +147,7 @@ def test_reranker_adapter_normalizes_cross_encoder_and_flag_reranker():
 
 
 def test_query_handler_routes_domain_query_to_langgraph_when_enabled():
-    """Verify QueryHandler._process_domain_query_async uses LangGraphRAGAgent when features.use_langgraph=True."""
+    """Verify QueryHandler._process_domain_query_async reuses a single LangGraphRAGAgent across calls."""
     handler = QueryHandler.__new__(QueryHandler)
     handler.llm = MagicMock()
     handler.config = MagicMock()
@@ -167,8 +167,94 @@ def test_query_handler_routes_domain_query_to_langgraph_when_enabled():
             }
         mock_instance.process_query.side_effect = _fake_process
 
-        resp = asyncio.run(
+        resp1 = asyncio.run(
             handler._process_domain_query_async("hello", "u1", "s1", "r1", persist=False)
         )
-        assert resp["answer"] == "LangGraph answer"
+        resp2 = asyncio.run(
+            handler._process_domain_query_async("follow up", "u1", "s1", "r2", persist=False)
+        )
+        assert resp1["answer"] == "LangGraph answer"
+        assert resp2["answer"] == "LangGraph answer"
         mock_lg_cls.assert_called_once()
+
+
+def test_async_postgres_checkpointer_lifecycle(monkeypatch):
+    """Verify AsyncConnectionPool.open() and AsyncPostgresSaver.setup() run once when POSTGRES_URI is set."""
+    import sys
+    import types
+    from handler.agent.langgraph_rag import build_checkpointer
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://postgres:pass@localhost:5432/rag_chatbot")
+
+    opened = []
+    setup_called = []
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def open(self):
+            opened.append(True)
+
+        async def close(self):
+            opened.append("closed")
+
+    class FakeSaver:
+        def __init__(self, pool):
+            self.pool = pool
+
+        async def setup(self):
+            setup_called.append(True)
+
+    fake_pg_aio = types.ModuleType("langgraph.checkpoint.postgres.aio")
+    fake_pg_aio.AsyncPostgresSaver = FakeSaver
+    fake_pool_mod = types.ModuleType("psycopg_pool")
+    fake_pool_mod.AsyncConnectionPool = FakePool
+
+    monkeypatch.setitem(sys.modules, "langgraph.checkpoint.postgres.aio", fake_pg_aio)
+    monkeypatch.setitem(sys.modules, "psycopg_pool", fake_pool_mod)
+
+    saver, pool = build_checkpointer()
+    assert isinstance(saver, FakeSaver)
+    assert isinstance(pool, FakePool)
+
+    fake_config = MagicMock()
+    fake_config.get_query_config.return_value = ["none"]
+    agent = LangGraphRAGAgent.__new__(LangGraphRAGAgent)
+    agent.checkpointer = saver
+    agent._pg_pool = pool
+    agent._checkpointer_ready = False
+    agent._setup_lock = asyncio.Lock()
+
+    asyncio.run(agent._ensure_checkpointer_ready())
+    asyncio.run(agent._ensure_checkpointer_ready())
+    assert opened == [True]
+    assert setup_called == [True]
+    asyncio.run(agent.aclose())
+    assert opened[-1] == "closed"
+
+
+def test_qwen3_causallm_reranker_yes_no_logits():
+    """Verify Qwen3CausalLMReranker computes P(yes) from yes/no token logits."""
+    import torch
+    from handler.tools.reranker_adapter import Qwen3CausalLMReranker
+
+    fake_tokenizer = MagicMock()
+    fake_tokenizer.convert_tokens_to_ids.side_effect = lambda tok: {"yes": 1, "no": 0}[tok]
+    fake_tokenizer.return_value = {"input_ids": torch.zeros((2, 4), dtype=torch.long)}
+
+    # Row 0: yes_logit (2.0) > no_logit (0.0) -> high score
+    # Row 1: yes_logit (0.0) < no_logit (2.0) -> low score
+    logits_tensor = torch.tensor([[[0.0, 2.0]], [[2.0, 0.0]]])
+    fake_model = MagicMock(return_value=SimpleNamespace(logits=logits_tensor))
+
+    reranker = Qwen3CausalLMReranker(
+        model_name="Qwen/Qwen3-Reranker-0.6B",
+        model=fake_model,
+        tokenizer=fake_tokenizer,
+    )
+    scores = RerankerAdapter(reranker).compute_score("what is rag?", ["relevant", "irrelevant"])
+    assert len(scores) == 2
+    assert scores[0] > 0.85
+    assert scores[1] < 0.15
+

@@ -39,17 +39,24 @@ class RAGState(TypedDict, total=False):
     usage: Dict[str, Any]
 
 
-def build_checkpointer() -> Any:
-    """Return PostgresSaver when POSTGRES_URI & driver are configured, else InMemorySaver."""
+def build_checkpointer() -> tuple[Any, Optional[Any]]:
+    """Return (checkpointer, pool) using AsyncPostgresSaver when configured, else (InMemorySaver, None)."""
     pg_uri = os.getenv("POSTGRES_URI")
     if pg_uri:
         try:
-            from langgraph.checkpoint.postgres import PostgresSaver  # type: ignore
+            from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver  # type: ignore
+            from psycopg_pool import AsyncConnectionPool  # type: ignore
 
-            return PostgresSaver.from_conn_string(pg_uri)
+            pool = AsyncConnectionPool(
+                conninfo=pg_uri,
+                max_size=20,
+                kwargs={"autocommit": True},
+                open=False,
+            )
+            return AsyncPostgresSaver(pool), pool
         except Exception as exc:
-            logger.debug(f"PostgresSaver unavailable, using InMemorySaver: {exc}")
-    return InMemorySaver()
+            logger.debug(f"AsyncPostgresSaver unavailable, using InMemorySaver: {exc}")
+    return InMemorySaver(), None
 
 
 def _serialize_doc(doc: Document) -> Dict[str, Any]:
@@ -83,8 +90,33 @@ class LangGraphRAGAgent:
         self.citation_extractor = CitationExtractor(config)
         self.question_generator = SuggestedQuestionsGenerator(llm, config)
         self.tracer = RAGTracer.from_config(config)
-        self.checkpointer = checkpointer or build_checkpointer()
+        if checkpointer is not None:
+            self.checkpointer = checkpointer
+            self._pg_pool = None
+        else:
+            self.checkpointer, self._pg_pool = build_checkpointer()
+        self._checkpointer_ready = False
+        self._setup_lock = asyncio.Lock()
         self.graph = self._compile_graph()
+
+    async def _ensure_checkpointer_ready(self) -> None:
+        if self._checkpointer_ready:
+            return
+        async with self._setup_lock:
+            if self._checkpointer_ready:
+                return
+            if self._pg_pool is not None and hasattr(self._pg_pool, "open"):
+                await self._pg_pool.open()
+            if hasattr(self.checkpointer, "setup"):
+                maybe_coro = self.checkpointer.setup()
+                if inspect.isawaitable(maybe_coro):
+                    await maybe_coro
+            self._checkpointer_ready = True
+
+    async def aclose(self) -> None:
+        """Close the underlying async Postgres pool if initialized."""
+        if self._pg_pool is not None and hasattr(self._pg_pool, "close"):
+            await self._pg_pool.close()
 
     def _compile_graph(self):
         builder = StateGraph(RAGState)
@@ -241,6 +273,7 @@ class LangGraphRAGAgent:
         request_id: str = "",
         strict_grounding: Optional[bool] = None,
     ) -> Dict[str, Any]:
+        await self._ensure_checkpointer_ready()
         if strict_grounding is None:
             strict_grounding = bool(
                 self.config.get_query_config("features.strict_grounding", False)
@@ -273,7 +306,7 @@ class LangGraphRAGAgent:
             },
         }
 
-    def astream_events(
+    async def astream_events(
         self,
         user_input: str,
         user_id: str = "",
@@ -281,6 +314,7 @@ class LangGraphRAGAgent:
         request_id: str = "",
         strict_grounding: Optional[bool] = None,
     ):
+        await self._ensure_checkpointer_ready()
         if strict_grounding is None:
             strict_grounding = bool(
                 self.config.get_query_config("features.strict_grounding", False)
@@ -294,4 +328,5 @@ class LangGraphRAGAgent:
             "request_id": request_id,
             "strict_grounding": strict_grounding,
         }
-        return self.graph.astream_events(initial_state, config=config, version="v2")
+        async for event in self.graph.astream_events(initial_state, config=config, version="v2"):
+            yield event

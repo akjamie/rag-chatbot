@@ -133,8 +133,16 @@ class CommonConfig:
                 local_files_only=True
             )
 
-        if model_type in ("qwen3", "jina") and model_name is not None:
+        if model_type == "qwen3":
+            from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
+
+            resolved_name = model_name or "Qwen/Qwen3-Reranker-0.6B"
+            return RerankerAdapter(Qwen3CausalLMReranker(resolved_name))
+
+        if model_type == "jina" and model_name is not None:
             from sentence_transformers import CrossEncoder
+            from handler.tools.reranker_adapter import RerankerAdapter
+
             backend = CrossEncoder(model_name, trust_remote_code=True)
             return RerankerAdapter(backend)
 

@@ -214,6 +214,16 @@ class QueryHandler:
             )
             yield self._format_sse("done", {})
 
+    def _get_langgraph_agent(self):
+        """Lazily initialize and reuse a single LangGraphRAGAgent so thread state persists."""
+        agent = getattr(self, "_langgraph_agent", None)
+        if agent is None:
+            from handler.agent.langgraph_rag import LangGraphRAGAgent
+
+            agent = LangGraphRAGAgent(self.llm, self.config)
+            self._langgraph_agent = agent
+        return agent
+
     async def _process_domain_query_async(
         self,
         user_input: str,
@@ -225,9 +235,7 @@ class QueryHandler:
         """Process domain query asynchronously without duplicating history into user_input."""
         use_langgraph = self.config.get_query_config("features.use_langgraph", False) is True
         if use_langgraph:
-            from handler.agent.langgraph_rag import LangGraphRAGAgent
-
-            agent = LangGraphRAGAgent(self.llm, self.config)
+            agent = self._get_langgraph_agent()
         else:
             agent = ReActAgent(self.llm, self.config)
         result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
