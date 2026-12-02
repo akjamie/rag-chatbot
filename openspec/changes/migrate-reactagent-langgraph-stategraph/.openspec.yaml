@@ -1,0 +1,10 @@
+schema: agentic-repo-change
+created: 2026-12-02
+requirement: "Migrate ReActAgent to LangGraph StateGraph with PostgresSaver, Qdrant dense+sparse RRF hybrid retrieval, Qwen3/bge-reranker-v2-m3 reranking, and Neo4j+Langfuse Docker Compose"
+grillMode: "none"
+changeType: "change"
+workflowMode: "single-pr"
+governanceMode: "supervised"
+level: "L1"
+levelReason: "bounded local module change"
+status: ready_for_impl

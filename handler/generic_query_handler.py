@@ -223,7 +223,13 @@ class QueryHandler:
         persist: bool = True,
     ) -> Dict[str, Any]:
         """Process domain query asynchronously without duplicating history into user_input."""
-        agent = ReActAgent(self.llm, self.config)
+        use_langgraph = self.config.get_query_config("features.use_langgraph", False) is True
+        if use_langgraph:
+            from handler.agent.langgraph_rag import LangGraphRAGAgent
+
+            agent = LangGraphRAGAgent(self.llm, self.config)
+        else:
+            agent = ReActAgent(self.llm, self.config)
         result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
         response = result.to_dict() if hasattr(result, "to_dict") else result
         if persist:

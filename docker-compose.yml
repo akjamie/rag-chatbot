@@ -39,7 +39,39 @@ services:
     volumes:
       - qdrant_data:/qdrant/storage
 
+  neo4j:
+    image: neo4j:5-community
+    container_name: rag-chatbot-neo4j
+    environment:
+      NEO4J_AUTH: ${NEO4J_AUTH:-neo4j/devneo4jpass}
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: rag-chatbot-langfuse
+    profiles: ["observability"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-devpostgrespass}@postgres:5432/${POSTGRES_DB:-rag_chatbot}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-devnextauthsecret}
+      SALT: ${LANGFUSE_SALT:-devlangfusesalt}
+      NEXTAUTH_URL: http://localhost:3000
+    ports:
+      - "127.0.0.1:3000:3000"
+
 volumes:
   postgres_data:
   redis_data:
   qdrant_data:
+  neo4j_data:
