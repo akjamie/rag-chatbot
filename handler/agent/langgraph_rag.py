@@ -196,13 +196,30 @@ class LangGraphRAGAgent:
     async def _node_refine(self, state: RAGState) -> Dict[str, Any]:
         next_hop = int(state.get("hop_count", 0)) + 1
         query = state["query"]
+        suffixes = ("details", "related concepts", "supporting evidence", "summary")
+        suffix = suffixes[min(next_hop - 1, len(suffixes) - 1)]
         existing = list(state.get("documents") or [])
+        seen = {
+            (d.get("metadata", {}).get("doc_id") or "", d.get("page_content", "")[:80])
+            for d in existing
+        }
         if hasattr(self.retriever, "search_graph"):
-            graph_docs = await asyncio.to_thread(self.retriever.search_graph, query)
-            existing.extend(_serialize_doc(d) for d in (graph_docs or []))
+            user_context = state.get("user_context")
+            try:
+                graph_docs = await asyncio.to_thread(
+                    self.retriever.search_graph, query, user_context=user_context
+                )
+            except TypeError:
+                graph_docs = await asyncio.to_thread(self.retriever.search_graph, query)
+            for d in graph_docs or []:
+                ser = _serialize_doc(d)
+                key = (ser.get("metadata", {}).get("doc_id") or "", ser.get("page_content", "")[:80])
+                if key not in seen:
+                    seen.add(key)
+                    existing.append(ser)
         return {
             "hop_count": next_hop,
-            "active_query": f"{query} details",
+            "active_query": f"{query} {suffix}",
             "documents": existing,
         }
 
@@ -323,13 +340,13 @@ class LangGraphRAGAgent:
                 self.logger.debug(f"SuggestedQuestionsGenerator skipped: {exc}")
 
         route = state.get("route", "fast")
-        nodes = ["route", "generate", "postprocess"] if route == "direct" else [
-            "route",
-            "retrieve",
-            "crag_eval",
-            "generate",
-            "postprocess",
-        ]
+        hop_count = int(state.get("hop_count", 0))
+        if route == "direct":
+            nodes = ["route", "generate", "postprocess"]
+        elif hop_count > 0:
+            nodes = ["route", "retrieve", "crag_eval", "refine", "generate", "postprocess"]
+        else:
+            nodes = ["route", "retrieve", "crag_eval", "generate", "postprocess"]
         trace_summary = {
             "engine": "langgraph",
             "route": route,

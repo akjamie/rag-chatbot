@@ -74,12 +74,46 @@ def test_crag_evaluator_and_bounded_multihop_loop():
     assert res["trace_summary"]["route"] == "agentic"
     assert res["trace_summary"]["hop_count"] == 1
     assert res["trace_summary"]["crag_verdict"] == "correct"
+    assert "refine" in res["trace_summary"]["nodes"]
     assert fake_retriever.run.call_count == 2
     assert fake_retriever.search_graph.call_count == 1
 
+    # Verify max_hops=10 is clamped to 4 and strict_grounding refuses on incorrect CRAG
+    fake_retriever_bad = MagicMock()
+    fake_retriever_bad.run.return_value = [low_doc]
+    fake_retriever_bad.search_graph.return_value = []
+    fake_config_strict = MagicMock()
+    fake_config_strict.get_query_config.side_effect = lambda key, default=None: {
+        "features.strict_grounding": True,
+        "observability.providers": ["none"],
+    }.get(key, default)
+    agent_strict = LangGraphRAGAgent(llm=fake_llm, config=fake_config_strict, retriever=fake_retriever_bad)
+    agent_strict.question_generator.is_enabled = False
+    res_clamped = asyncio.run(
+        agent_strict.process_query(
+            "Compare A and B across C?",
+            user_id="u1",
+            session_id="s-clamp",
+            request_id="r-clamp",
+            max_hops=10,
+        )
+    )
+    assert res_clamped["trace_summary"]["hop_count"] == 4
+    assert fake_retriever_bad.run.call_count == 5  # initial + 4 refine hops
+    assert res_clamped["refusal"] is not None
+    assert res_clamped["refusal"]["code"] == "INSUFFICIENT_EVIDENCE"
+
 
 def test_acl_prefilter_and_search_graph_on_demand():
-    """AC3: build_qdrant_acl_filter and DocumentRetriever pass query_filter to Qdrant query_points."""
+    """AC3: build_qdrant_acl_filter always enforces status=='INDEXED' and empty acl_groups."""
+    default_filter = build_qdrant_acl_filter(None)
+    assert default_filter is not None
+    assert len(default_filter.must) == 1
+    assert default_filter.must[0].key == "metadata.status"
+
+    empty_acl_filter = build_qdrant_acl_filter({"acl_groups": []})
+    assert len(empty_acl_filter.must) == 2
+
     q_filter = build_qdrant_acl_filter(
         {
             "acl_groups": ["eng", "platform"],

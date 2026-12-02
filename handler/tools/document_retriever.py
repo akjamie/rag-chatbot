@@ -18,24 +18,22 @@ _RETRIEVER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
 def build_qdrant_acl_filter(user_context: Optional[Dict[str, Any]] = None):
     """Build Qdrant pre-filter enforcing status=='INDEXED' and ACL/tier/sensitivity."""
-    if not user_context:
-        return None
     from qdrant_client.http.models import FieldCondition, Filter, MatchAny, MatchValue
 
     must_conditions = [
         FieldCondition(key="metadata.status", match=MatchValue(value="INDEXED"))
     ]
-    acl_groups = user_context.get("acl_groups")
-    if acl_groups:
+    ctx = user_context or {}
+    if "acl_groups" in ctx and ctx["acl_groups"] is not None:
         must_conditions.append(
-            FieldCondition(key="metadata.acl_groups", match=MatchAny(any=list(acl_groups)))
+            FieldCondition(key="metadata.acl_groups", match=MatchAny(any=list(ctx["acl_groups"])))
         )
-    sensitivities = user_context.get("allowed_sensitivities")
+    sensitivities = ctx.get("allowed_sensitivities")
     if sensitivities:
         must_conditions.append(
             FieldCondition(key="metadata.sensitivity", match=MatchAny(any=list(sensitivities)))
         )
-    allowed_tiers = user_context.get("allowed_tiers")
+    allowed_tiers = ctx.get("allowed_tiers")
     if allowed_tiers:
         must_conditions.append(
             FieldCondition(key="metadata.tier", match=MatchAny(any=list(allowed_tiers)))
@@ -157,10 +155,24 @@ class DocumentRetriever(BaseTool):
                         and hasattr(self.vectorstore, "collection_name")
                     ):
                         return self._hybrid_qdrant_search(q, max_documents, user_context=user_context)
-                    results = self.vectorstore.similarity_search_with_score(
-                        query=q,
-                        k=max_documents
-                    )
+                    qdrant_filter = build_qdrant_acl_filter(user_context) if user_context is not None else None
+                    if qdrant_filter is not None:
+                        try:
+                            results = self.vectorstore.similarity_search_with_score(
+                                query=q,
+                                k=max_documents,
+                                filter=qdrant_filter,
+                            )
+                        except TypeError:
+                            results = self.vectorstore.similarity_search_with_score(
+                                query=q,
+                                k=max_documents,
+                            )
+                    else:
+                        results = self.vectorstore.similarity_search_with_score(
+                            query=q,
+                            k=max_documents,
+                        )
                     docs = []
                     for doc, score in results:
                         doc.metadata["vector_score"] = score
