@@ -96,6 +96,9 @@ class DocumentRetriever(BaseTool):
         self.validate_inputs(**kwargs)
 
         try:
+            from observability.otel_tracer import RAGTracer
+
+            tracer = RAGTracer.from_config(self.config)
             query = kwargs["query"]
             max_documents = (
                 max_documents
@@ -108,61 +111,70 @@ class DocumentRetriever(BaseTool):
                 else kwargs.get("relevance_threshold", self.config.get_query_config("search.relevance_threshold", self.relevance_threshold))
             )
 
-            # 1. Query Expansion
-            expanded_queries = self.query_expander.expand_query(query)
-            self.logger.info(f"Expanded queries: {expanded_queries}")
-            all_queries = [query] + (expanded_queries or [])
+            with tracer.trace_span("retrieve", {"rag.query.length": len(query), "rag.retrieval.max_k": max_documents}) as retrieve_span:
+                # 1. Query Expansion
+                expanded_queries = self.query_expander.expand_query(query)
+                self.logger.info(f"Expanded queries: {expanded_queries}")
+                all_queries = [query] + (expanded_queries or [])
 
-            self.logger.info(f"Retrieving documents for query: {query}")
+                self.logger.info(f"Retrieving documents for query: {query}")
 
-            # 2. Vector Search with all queries in parallel using shared executor
-            vector_results = []
+                # 2. Vector Search with all queries in parallel using shared executor
+                vector_results = []
 
-            def _search_single(q: str):
-                results = self.vectorstore.similarity_search_with_score(
-                    query=q,
-                    k=max_documents
-                )
-                docs = []
-                for doc, score in results:
-                    doc.metadata["vector_score"] = score
-                    docs.append(doc)
-                return docs
-
-            for docs in self._executor.map(_search_single, all_queries):
-                vector_results.extend(docs)
-
-            # 3. Graph Database Search (if enabled)
-            if self.config.get_query_config("search.graph_search_enabled", False):
-                graph_results = self.graph_store_helper.find_related_chunks(query, max_documents)
-                self.logger.debug(f"Graph search results: {graph_results}")
-                vector_results.extend(graph_results)
-
-            # 4. Hypothetical Answer Search (if enabled and generator available)
-            hyp_gen = getattr(self, "hypothetical_generator", None)
-            if hyp_gen and self.config.get_query_config("search.hypothetical_answer_enabled", False):
-                hypothetical = hyp_gen.generate(query)
-                self.logger.debug(f"Hypothetical answer: {hypothetical}")
-                if hypothetical:
-                    hyp_results = self.vectorstore.similarity_search_with_score(
-                        query=hypothetical,
+                def _search_single(q: str):
+                    results = self.vectorstore.similarity_search_with_score(
+                        query=q,
                         k=max_documents
                     )
-                    for doc, score in hyp_results:
+                    docs = []
+                    for doc, score in results:
                         doc.metadata["vector_score"] = score
-                        vector_results.append(doc)
+                        docs.append(doc)
+                    return docs
 
-            # 5. Merge and deduplicate results
-            merged_results = self._deduplicate_results(vector_results)
+                for docs in self._executor.map(_search_single, all_queries):
+                    vector_results.extend(docs)
 
-            # 6. Rerank using appropriate method
-            reranked_results = self._rerank_documents(query, merged_results)
+                # 3. Graph Database Search (if enabled)
+                if self.config.get_query_config("search.graph_search_enabled", False):
+                    graph_results = self.graph_store_helper.find_related_chunks(query, max_documents)
+                    self.logger.debug(f"Graph search results: {graph_results}")
+                    vector_results.extend(graph_results)
 
-            # 7. Filter and return top results using unified relevance_score semantics
-            final_results = [
-                doc for doc in reranked_results
-                if doc.metadata.get("relevance_score", 0.0) >= relevance_threshold
-            ][:max_documents]
+                # 4. Hypothetical Answer Search (if enabled and generator available)
+                hyp_gen = getattr(self, "hypothetical_generator", None)
+                if hyp_gen and self.config.get_query_config("search.hypothetical_answer_enabled", False):
+                    hypothetical = hyp_gen.generate(query)
+                    self.logger.debug(f"Hypothetical answer: {hypothetical}")
+                    if hypothetical:
+                        hyp_results = self.vectorstore.similarity_search_with_score(
+                            query=hypothetical,
+                            k=max_documents
+                        )
+                        for doc, score in hyp_results:
+                            doc.metadata["vector_score"] = score
+                            vector_results.append(doc)
+
+                # 5. Merge and deduplicate results
+                merged_results = self._deduplicate_results(vector_results)
+
+                # 6. Rerank using appropriate method
+                with tracer.trace_span("rerank", {"rag.rerank.enabled": self.rerank_enabled, "rag.rerank.candidates": len(merged_results)}):
+                    reranked_results = self._rerank_documents(query, merged_results)
+
+                # 7. Filter and return top results using unified relevance_score semantics
+                final_results = [
+                    doc for doc in reranked_results
+                    if doc.metadata.get("relevance_score", 0.0) >= relevance_threshold
+                ][:max_documents]
+
+                doc_ids = [
+                    str(doc.metadata.get("doc_id") or doc.metadata.get("trunk_id") or doc.metadata.get("source") or "")
+                    for doc in final_results
+                ]
+                retrieve_span.set_attribute("rag.retrieval.doc_ids", [d for d in doc_ids if d])
+                retrieve_span.set_attribute("rag.retrieval.count", len(final_results))
 
             self.logger.info(
                 f"Retrieved {len(final_results)} relevant documents "

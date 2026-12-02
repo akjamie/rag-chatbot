@@ -1,7 +1,11 @@
+import base64
+import json
 import os
 import time
+import urllib.request
+import uuid
 from contextlib import contextmanager
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
 from opentelemetry import trace
 
@@ -49,6 +53,54 @@ def normalize_providers(providers: Any) -> List[str]:
     return normalized
 
 
+class _SpanProxy:
+    """Forwards set_attribute calls to both the OTel span and the exported record."""
+
+    def __init__(self, span: Any, attrs_out: Dict[str, Any]):
+        self._span = span
+        self._attrs_out = attrs_out
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        sanitized = _sanitize_attributes({key: value})
+        if not sanitized:
+            return
+        clean_val = sanitized[key]
+        self._attrs_out[key] = clean_val
+        try:
+            self._span.set_attribute(key, clean_val)
+        except Exception:
+            pass
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(self._span, item)
+
+
+def _to_otlp_attributes(attrs: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Convert flat attributes dict to OTLP JSON KeyValue list."""
+    out = []
+    for k, v in attrs.items():
+        if isinstance(v, bool):
+            out.append({"key": k, "value": {"boolValue": v}})
+        elif isinstance(v, int):
+            out.append({"key": k, "value": {"intValue": str(v)}})
+        elif isinstance(v, float):
+            out.append({"key": k, "value": {"doubleValue": v}})
+        elif isinstance(v, list):
+            out.append(
+                {
+                    "key": k,
+                    "value": {
+                        "arrayValue": {
+                            "values": [{"stringValue": str(item)} for item in v]
+                        }
+                    },
+                }
+            )
+        else:
+            out.append({"key": k, "value": {"stringValue": str(v)}})
+    return out
+
+
 class RAGTracer:
     """OTel-first pluggable tracer supporting Langfuse and LangSmith via config."""
 
@@ -72,24 +124,23 @@ class RAGTracer:
     def trace_span(self, name: str, attributes: Optional[Dict[str, Any]] = None):
         """Record an OTel GenAI span and forward to active exporters without failing queries."""
         sanitized = _sanitize_attributes(attributes)
+        start_ns = time.time_ns()
         start = time.perf_counter()
         with self.tracer.start_as_current_span(name) as span:
-            for k, v in sanitized.items():
-                try:
-                    span.set_attribute(k, v)
-                except Exception:
-                    pass
+            proxy = _SpanProxy(span, sanitized)
+            for k, v in list(sanitized.items()):
+                proxy.set_attribute(k, v)
             try:
-                yield span
+                yield proxy
             finally:
+                end_ns = time.time_ns()
                 latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
-                try:
-                    span.set_attribute("rag.latency_ms", latency_ms)
-                except Exception:
-                    pass
+                proxy.set_attribute("rag.latency_ms", latency_ms)
                 record = {
                     "name": name,
-                    "attributes": {**sanitized, "rag.latency_ms": latency_ms},
+                    "start_time_ns": start_ns,
+                    "end_time_ns": end_ns,
+                    "attributes": dict(sanitized),
                     "providers": list(self.providers),
                 }
                 self.recorded_spans.append(record)
@@ -107,13 +158,75 @@ class RAGTracer:
                 logger.debug(f"Observability export skipped for {provider}: {exc}")
 
     def _export_langsmith(self, record: Dict[str, Any]) -> None:
-        if not os.getenv("LANGSMITH_API_KEY"):
+        api_key = os.getenv("LANGSMITH_API_KEY")
+        if not api_key:
             return
         from langsmith import Client
-        _ = Client()
+
+        client = Client(api_key=api_key)
+        run_type = "retriever" if record["name"] in ("retrieve", "rerank") else "chain"
+        client.create_run(
+            name=f"{self.service_name}.{record['name']}",
+            run_type=run_type,
+            inputs={"attributes": record["attributes"]},
+            outputs={"rag.latency_ms": record["attributes"].get("rag.latency_ms")},
+            extra={"metadata": record["attributes"]},
+            project_name=os.getenv("LANGSMITH_PROJECT", self.service_name),
+        )
 
     def _export_langfuse(self, record: Dict[str, Any]) -> None:
-        if not (os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
+        pub = os.getenv("LANGFUSE_PUBLIC_KEY")
+        sec = os.getenv("LANGFUSE_SECRET_KEY")
+        if not (pub and sec):
             return
-        # OTLP or Langfuse SDK hook when credentials are configured
-        logger.debug(f"Langfuse span recorded: {record['name']}")
+        host = (
+            os.getenv("LANGFUSE_HOST")
+            or os.getenv("LANGFUSE_BASE_URL")
+            or "https://cloud.langfuse.com"
+        ).rstrip("/")
+        endpoint = f"{host}/api/public/otel/v1/traces"
+        auth = base64.b64encode(f"{pub}:{sec}".encode("utf-8")).decode("ascii")
+        payload = {
+            "resourceSpans": [
+                {
+                    "resource": {
+                        "attributes": _to_otlp_attributes(
+                            {"service.name": self.service_name}
+                        )
+                    },
+                    "scopeSpans": [
+                        {
+                            "scope": {"name": self.service_name},
+                            "spans": [
+                                {
+                                    "traceId": uuid.uuid4().hex,
+                                    "spanId": uuid.uuid4().hex[:16],
+                                    "name": record["name"],
+                                    "kind": 1,
+                                    "startTimeUnixNano": str(
+                                        record.get("start_time_ns", time.time_ns())
+                                    ),
+                                    "endTimeUnixNano": str(
+                                        record.get("end_time_ns", time.time_ns())
+                                    ),
+                                    "attributes": _to_otlp_attributes(
+                                        record["attributes"]
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Basic {auth}",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0):
+            pass

@@ -73,3 +73,43 @@ def test_regression_gate_passes_baseline_and_blocks_drop():
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_otel_exporters_invoke_langsmith_and_langfuse_otlp(monkeypatch):
+    """Verify LangSmith Client.create_run and Langfuse OTLP HTTP export are actually invoked."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls-test-key")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    monkeypatch.setenv("LANGFUSE_HOST", "http://localhost:3000")
+
+    mock_client = MagicMock()
+    mock_urlopen = MagicMock()
+    mock_urlopen.return_value.__enter__ = MagicMock(return_value=None)
+    mock_urlopen.return_value.__exit__ = MagicMock(return_value=False)
+
+    import langsmith
+    import urllib.request
+
+    monkeypatch.setattr(langsmith, "Client", MagicMock(return_value=mock_client))
+    monkeypatch.setattr(urllib.request, "urlopen", mock_urlopen)
+
+    tracer = RAGTracer(providers=["both"])
+    with tracer.trace_span("retrieve", {"gen_ai.system": "qdrant", "secret_key": "dropme"}) as span:
+        span.set_attribute("rag.retrieval.doc_ids", ["doc-1", "doc-2"])
+
+    assert mock_client.create_run.called
+    ls_kwargs = mock_client.create_run.call_args.kwargs
+    assert ls_kwargs["run_type"] == "retriever"
+    assert ls_kwargs["inputs"]["attributes"]["rag.retrieval.doc_ids"] == ["doc-1", "doc-2"]
+    assert "secret_key" not in ls_kwargs["inputs"]["attributes"]
+
+    assert mock_urlopen.called
+    req = mock_urlopen.call_args.args[0]
+    assert req.full_url == "http://localhost:3000/api/public/otel/v1/traces"
+    assert req.get_header("Authorization").startswith("Basic ")
+    body = json.loads(req.data.decode("utf-8"))
+    span_data = body["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    assert span_data["name"] == "retrieve"
+

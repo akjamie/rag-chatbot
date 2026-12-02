@@ -118,44 +118,48 @@ class QueryHandler:
         """Typed SSE event stream (Phase-0 simulated token chunks) with real task cancellation."""
         persisted = False
         task = None
+        tracer = RAGTracer.from_config(getattr(self, "config", None))
         try:
-            yield self._format_sse("status", {"step": "routing", "label": "Routing query..."})
+            with tracer.trace_span("stream", {"request_id": request_id or "", "session_id": session_id or ""}) as stream_span:
+                yield self._format_sse("status", {"step": "routing", "label": "Routing query..."})
 
-            if is_disconnected and await is_disconnected():
-                await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
-                return
-
-            yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
-            task = asyncio.create_task(
-                self.handle_async(
-                    user_input=user_input,
-                    user_id=user_id,
-                    session_id=session_id,
-                    request_id=request_id,
-                    persist=False,
-                )
-            )
-
-            while not task.done():
                 if is_disconnected and await is_disconnected():
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
                     await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
-                    self.logger.info(f"Cancelled in-flight task on client disconnect, request_id:{request_id}")
                     return
-                done, _ = await asyncio.wait({task}, timeout=0.05)
-                if done:
-                    break
 
-            result = await task
-            result_dict = result.to_dict() if hasattr(result, "to_dict") else result
-            answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
-            citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
-            suggested_questions = result_dict.get("suggested_questions", []) if isinstance(result_dict, dict) else []
-            turn_metadata = dict(result_dict.get("metadata", {})) if isinstance(result_dict, dict) else {}
+                yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
+                task = asyncio.create_task(
+                    self.handle_async(
+                        user_input=user_input,
+                        user_id=user_id,
+                        session_id=session_id,
+                        request_id=request_id,
+                        persist=False,
+                    )
+                )
+
+                while not task.done():
+                    if is_disconnected and await is_disconnected():
+                        task.cancel()
+                        try:
+                            await task
+                        except asyncio.CancelledError:
+                            pass
+                        await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
+                        self.logger.info(f"Cancelled in-flight task on client disconnect, request_id:{request_id}")
+                        return
+                    done, _ = await asyncio.wait({task}, timeout=0.05)
+                    if done:
+                        break
+
+                result = await task
+                result_dict = result.to_dict() if hasattr(result, "to_dict") else result
+                answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
+                citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
+                suggested_questions = result_dict.get("suggested_questions", []) if isinstance(result_dict, dict) else []
+                turn_metadata = dict(result_dict.get("metadata", {})) if isinstance(result_dict, dict) else {}
+                stream_span.set_attribute("rag.citations.count", len(citations))
+                stream_span.set_attribute("gen_ai.usage.output_tokens", len(answer.split()) if answer else 0)
 
             if citations:
                 yield self._format_sse("citations", {"citations": citations})
