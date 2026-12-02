@@ -1,0 +1,28 @@
+{
+  "L0_parse": {
+    "table_fidelity": 0.97,
+    "non_empty_chunk_ratio": 1.0
+  },
+  "L1_retrieval": {
+    "recall_at_10": 1.0,
+    "mrr_at_10": 1.0,
+    "ndcg_at_10": 1.0
+  },
+  "L2_generation": {
+    "faithfulness": 0.8867,
+    "citation_coverage": 1.0
+  },
+  "L3_e2e": {
+    "factual_correctness": 0.95,
+    "refusal_accuracy": 1.0
+  },
+  "L4_trajectory": {
+    "avg_hops": 1.4,
+    "simple_query_hops_ok": 1.0,
+    "tool_accuracy": 1.0
+  },
+  "L5_online": {
+    "adoption_rate": 1.0,
+    "p95_latency_ms": 1450.0
+  }
+}

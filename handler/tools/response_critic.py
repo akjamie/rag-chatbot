@@ -54,15 +54,21 @@ class ResponseCritic(BaseTool):
         self.validate_inputs(**kwargs)
 
         try:
-            # 1. Critique the response
-            feedback = self._critique_response(
-                user_input=kwargs["user_input"],
-                response=kwargs["response"],
-                context=kwargs["context"]
-            )
+            from observability.otel_tracer import RAGTracer
+
+            tracer = RAGTracer.from_config(self.config)
+            allow_rewrite = self.config.get_query_config("features.critic_rewrite", False)
+
+            with tracer.trace_span("grade", {"rag.grade.rewrite_enabled": allow_rewrite}) as grade_span:
+                # 1. Critique the response
+                feedback = self._critique_response(
+                    user_input=kwargs["user_input"],
+                    response=kwargs["response"],
+                    context=kwargs["context"]
+                )
+                grade_span.set_attribute("rag.grade.feedback_count", len(feedback))
 
             # 2. Score-only by default; only rewrite if explicitly enabled via features.critic_rewrite
-            allow_rewrite = self.config.get_query_config("features.critic_rewrite", False)
             if feedback and allow_rewrite:
                 return self._enhance_response(
                     user_input=kwargs["user_input"],

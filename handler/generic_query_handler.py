@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from conversation.conversation_history_helper import ConversationHistoryHelper
 from conversation.repositories import ConversationHistoryRepository
 from handler.agent.react_agent import ReActAgent, QueryResponse
+from observability.otel_tracer import RAGTracer
 from utils.logging_util import logger
 from utils.prompt_loader import load_txt_prompt
 
@@ -32,6 +33,7 @@ class QueryHandler:
         self.logger = logger
         self.conversation_helper = ConversationHistoryHelper(
             ConversationHistoryRepository(self.config.get_db_manager()))
+        self.tracer = RAGTracer.from_config(self.config)
 
         # Use absolute path for loading prompts
         prompt_path = os.path.join(PROJECT_ROOT, "handler", "prompts", "semantic_route.txt")
@@ -66,12 +68,15 @@ class QueryHandler:
     ) -> Dict[str, Any]:
         """Async handler for FastAPI endpoints (offloads sync LLM/DB calls to threadpool)."""
         self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
-        route = await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
+        tracer = getattr(self, "tracer", None) or RAGTracer(providers=["none"])
+        with tracer.trace_span("route", {"user_id": user_id, "session_id": session_id or "", "request_id": request_id or ""}):
+            route = await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
         if route == "GREETING":
             return await asyncio.to_thread(self._process_greeting_query, user_input, user_id, session_id, request_id)
-        return await self._process_domain_query_async(
-            user_input, user_id, session_id, request_id, persist=persist
-        )
+        with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
+            return await self._process_domain_query_async(
+                user_input, user_id, session_id, request_id, persist=persist
+            )
 
     @staticmethod
     def _format_sse(event: str, data: Any) -> str:
@@ -113,44 +118,48 @@ class QueryHandler:
         """Typed SSE event stream (Phase-0 simulated token chunks) with real task cancellation."""
         persisted = False
         task = None
+        tracer = RAGTracer.from_config(getattr(self, "config", None))
         try:
-            yield self._format_sse("status", {"step": "routing", "label": "Routing query..."})
+            with tracer.trace_span("stream", {"request_id": request_id or "", "session_id": session_id or ""}) as stream_span:
+                yield self._format_sse("status", {"step": "routing", "label": "Routing query..."})
 
-            if is_disconnected and await is_disconnected():
-                await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
-                return
-
-            yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
-            task = asyncio.create_task(
-                self.handle_async(
-                    user_input=user_input,
-                    user_id=user_id,
-                    session_id=session_id,
-                    request_id=request_id,
-                    persist=False,
-                )
-            )
-
-            while not task.done():
                 if is_disconnected and await is_disconnected():
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
                     await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
-                    self.logger.info(f"Cancelled in-flight task on client disconnect, request_id:{request_id}")
                     return
-                done, _ = await asyncio.wait({task}, timeout=0.05)
-                if done:
-                    break
 
-            result = await task
-            result_dict = result.to_dict() if hasattr(result, "to_dict") else result
-            answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
-            citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
-            suggested_questions = result_dict.get("suggested_questions", []) if isinstance(result_dict, dict) else []
-            turn_metadata = dict(result_dict.get("metadata", {})) if isinstance(result_dict, dict) else {}
+                yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
+                task = asyncio.create_task(
+                    self.handle_async(
+                        user_input=user_input,
+                        user_id=user_id,
+                        session_id=session_id,
+                        request_id=request_id,
+                        persist=False,
+                    )
+                )
+
+                while not task.done():
+                    if is_disconnected and await is_disconnected():
+                        task.cancel()
+                        try:
+                            await task
+                        except asyncio.CancelledError:
+                            pass
+                        await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
+                        self.logger.info(f"Cancelled in-flight task on client disconnect, request_id:{request_id}")
+                        return
+                    done, _ = await asyncio.wait({task}, timeout=0.05)
+                    if done:
+                        break
+
+                result = await task
+                result_dict = result.to_dict() if hasattr(result, "to_dict") else result
+                answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
+                citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
+                suggested_questions = result_dict.get("suggested_questions", []) if isinstance(result_dict, dict) else []
+                turn_metadata = dict(result_dict.get("metadata", {})) if isinstance(result_dict, dict) else {}
+                stream_span.set_attribute("rag.citations.count", len(citations))
+                stream_span.set_attribute("gen_ai.usage.output_tokens", len(answer.split()) if answer else 0)
 
             if citations:
                 yield self._format_sse("citations", {"citations": citations})

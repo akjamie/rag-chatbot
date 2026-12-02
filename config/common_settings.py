@@ -233,6 +233,9 @@ class CommonConfig:
                 "async_critic": query_agent_config.get("features", {}).get("async_critic", True),
                 "critic_rewrite": query_agent_config.get("features", {}).get("critic_rewrite", False),
             },
+            "observability": {
+                "providers": self.config.get("app", {}).get("observability", {}).get("providers", ["none"]),
+            },
             "metrics": {
                 "enabled": query_agent_config.get("metrics", {}).get("enabled", True),
                 "store_in_db": query_agent_config.get("metrics", {}).get("store_in_db", True),
