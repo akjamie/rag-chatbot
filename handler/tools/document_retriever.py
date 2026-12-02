@@ -123,6 +123,12 @@ class DocumentRetriever(BaseTool):
                 vector_results = []
 
                 def _search_single(q: str):
+                    if (
+                        self.config.get_query_config("search.hybrid_enabled", False)
+                        and hasattr(self.vectorstore, "client")
+                        and hasattr(self.vectorstore, "collection_name")
+                    ):
+                        return self._hybrid_qdrant_search(q, max_documents)
                     results = self.vectorstore.similarity_search_with_score(
                         query=q,
                         k=max_documents
@@ -209,8 +215,14 @@ class DocumentRetriever(BaseTool):
                 for doc in documents
             ]
 
-            # Get reranking scores
-            rerank_scores = self.reranker.compute_score(query, passages)
+            from handler.tools.reranker_adapter import RerankerAdapter
+
+            adapter = (
+                self.reranker
+                if isinstance(self.reranker, RerankerAdapter)
+                else RerankerAdapter(self.reranker)
+            )
+            rerank_scores = adapter.compute_score(query, passages)
 
             # Update document metadata with optimized weights
             for doc, rerank_score in zip(documents, rerank_scores):
@@ -228,6 +240,86 @@ class DocumentRetriever(BaseTool):
         except Exception as e:
             self.logger.error(f"Error during model reranking: {str(e)}")
             return documents
+
+    def _get_hybrid_encoder(self):
+        encoder = getattr(self, "hybrid_encoder", None)
+        if encoder is None:
+            from FlagEmbedding import BGEM3FlagModel
+            import zlib
+
+            model_name = self.config.get_query_config(
+                "search.hybrid_model", "BAAI/bge-m3"
+            )
+            model = BGEM3FlagModel(model_name, use_fp16=True)
+
+            class _BGEM3QueryEncoder:
+                def encode_query(self, text: str) -> dict:
+                    out = model.encode(
+                        [text],
+                        return_dense=True,
+                        return_sparse=True,
+                        return_colbert_vecs=False,
+                    )
+                    dense = out["dense_vecs"][0]
+                    if hasattr(dense, "tolist"):
+                        dense = dense.tolist()
+                    indices, values = [], []
+                    for tok, w in (out.get("lexical_weights", [{}])[0] or {}).items():
+                        try:
+                            idx = int(tok)
+                        except (TypeError, ValueError):
+                            idx = zlib.crc32(str(tok).encode("utf-8")) & 0x7FFFFFFF
+                        if float(w) != 0.0:
+                            indices.append(idx)
+                            values.append(float(w))
+                    return {
+                        "dense": [float(v) for v in dense],
+                        "sparse": {"indices": indices, "values": values},
+                    }
+
+            encoder = _BGEM3QueryEncoder()
+            self.hybrid_encoder = encoder
+        return encoder
+
+    def _hybrid_qdrant_search(self, query: str, k: int) -> List[Document]:
+        """Run Qdrant named dense + sparse Prefetch with native Fusion.RRF."""
+        from qdrant_client.http.models import Fusion, FusionQuery, Prefetch, SparseVector
+
+        encoder = self._get_hybrid_encoder()
+        vec = encoder.encode_query(query)
+        prefetch_limit = max(k * 2, 10)
+        res = self.vectorstore.client.query_points(
+            collection_name=self.vectorstore.collection_name,
+            prefetch=[
+                Prefetch(query=vec["dense"], using="dense", limit=prefetch_limit),
+                Prefetch(
+                    query=SparseVector(
+                        indices=vec["sparse"]["indices"],
+                        values=vec["sparse"]["values"],
+                    ),
+                    using="sparse",
+                    limit=prefetch_limit,
+                ),
+            ],
+            query=FusionQuery(fusion=Fusion.RRF),
+            limit=k,
+            with_payload=True,
+        )
+        points = getattr(res, "points", res) or []
+        docs: List[Document] = []
+        for point in points:
+            payload = getattr(point, "payload", None) or {}
+            metadata = dict(payload.get("metadata") or {})
+            score = float(getattr(point, "score", 0.0) or 0.0)
+            metadata["vector_score"] = score
+            metadata.setdefault("relevance_score", score)
+            docs.append(
+                Document(
+                    page_content=payload.get("page_content", ""),
+                    metadata=metadata,
+                )
+            )
+        return docs
 
     def _bm25_rerank(self, query: str, documents: List[Document]) -> List[Document]:
         """Rerank documents using BM25 algorithm"""

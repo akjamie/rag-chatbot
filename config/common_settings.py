@@ -133,9 +133,25 @@ class CommonConfig:
                 local_files_only=True
             )
 
-        if model_type == "bge" and model_name is not None:
+        if model_type == "qwen3":
+            from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
+
+            resolved_name = model_name or "Qwen/Qwen3-Reranker-0.6B"
+            return RerankerAdapter(Qwen3CausalLMReranker(resolved_name))
+
+        if model_type == "jina" and model_name is not None:
+            from sentence_transformers import CrossEncoder
+            from handler.tools.reranker_adapter import RerankerAdapter
+
+            backend = CrossEncoder(model_name, trust_remote_code=True)
+            return RerankerAdapter(backend)
+
+        if model_type == "bge":
             from FlagEmbedding import FlagReranker
-            return FlagReranker(model_name, use_fp16=True)
+            resolved_name = model_name or "BAAI/bge-reranker-v2-m3"
+            return RerankerAdapter(FlagReranker(resolved_name, use_fp16=True))
+
+        raise ValueError(f"Unsupported rerank model type: {model_type}")
 
     def get_tokenizer(self):
         """Get tokenizer by model name"""
