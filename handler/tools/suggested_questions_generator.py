@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import re
 
 from langchain_core.messages import HumanMessage
+from utils.llm_content import extract_text_content
 from langchain_core.language_models import BaseChatModel
 
 from config.common_settings import CommonConfig
@@ -85,7 +86,7 @@ class SuggestedQuestionsGenerator(BaseTool):
             
             # Generate prompt using template
             prompt = self.prompt_template.format(**prompt_vars)
-            response = self.llm.invoke([HumanMessage(content=prompt)]).content
+            response = extract_text_content(self.llm.invoke([HumanMessage(content=prompt)]))
             
             questions = self._process_questions(
                 raw_questions=[q.strip() for q in response.split('\n') if q.strip()],

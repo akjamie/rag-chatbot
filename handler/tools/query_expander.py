@@ -3,6 +3,7 @@ from typing import List
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from utils.llm_content import extract_text_content
 
 from config.common_settings import CommonConfig
 
@@ -38,7 +39,7 @@ class QueryExpander:
             
             Return exactly 3 queries, one per line:"""
 
-            response = self.llm.invoke([HumanMessage(content=prompt)]).content
+            response = extract_text_content(self.llm.invoke([HumanMessage(content=prompt)]))
             expanded_queries = [q.strip() for q in response.split('\n') if q.strip()]
             return expanded_queries[:3]  #
 
