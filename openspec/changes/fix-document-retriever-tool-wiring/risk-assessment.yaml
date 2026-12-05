@@ -1,0 +1,66 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-12-05T14:52:44.278Z
+# Change: fix-document-retriever-tool-wiring (seq: 2)
+
+schema_version: 1
+change_id: fix-document-retriever-tool-wiring
+seq: 2
+prev_hash: 0249e216ad789c26603f3f8e6c6aa6fd922c3abf91f2971633f9e6d52d2a4f4d
+timestamp: 2026-12-05T14:52:44.278Z
+actor:
+  type: system
+  id: asdlc
+stage: spec
+role: primary
+compared_to: null
+status: ready
+verdict: ok
+defaulted_cause: null
+change_type: fix
+source:
+  base_sha: HEAD
+  head_sha: null
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L1
+  confidence: high
+vectors:
+  v1_intent:
+    level: L1
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+  v3_topology:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+governance:
+  workflow_mode: single-pr
+  spec_approval: automatic
+  implementation_review: ai+human
+  auto_approval: disabled
+  mode: supervised
+reason_codes: []
+observations: []
+transition:
+  from_level: L1
+  to_level: L1
+  direction: same
+  triggers: []
+hash: bdc40319d6a986cfad77e8b5552e6628183b00dab3488df5e85e36a0c22b6e25
