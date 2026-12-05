@@ -42,12 +42,13 @@ def build_qdrant_acl_filter(user_context: Optional[Dict[str, Any]] = None):
 
 
 class DocumentRetriever(BaseTool):
-    def __init__(self, config: CommonConfig):
+    def __init__(self, config: CommonConfig, lightrag_pilot: Optional[Any] = None):
         super().__init__(config)
         self.llm = self.config.get_model("chatllm")
         self.vectorstore = self.config.get_vector_store()
         self.config = config
         self.logger = logger
+        self.lightrag_pilot = lightrag_pilot
         self.query_expander = QueryExpander(self.llm)
         self.hypothetical_generator = HypotheticalAnswerGenerator(self.llm)
         self.nlp = self.config.get_nlp_spacy()
@@ -321,19 +322,63 @@ class DocumentRetriever(BaseTool):
             self.hybrid_encoder = encoder
         return encoder
 
-    def search_graph(self, query: str, max_documents: int = 5) -> List[Document]:
-        """On-demand Neo4j graph retrieval for multi-hop agentic queries."""
+    def search_graph(
+        self,
+        query: str,
+        max_documents: int = 5,
+        mode: str = "legacy",
+        user_context: Optional[Dict[str, Any]] = None,
+    ) -> List[Document]:
+        """On-demand Neo4j / LightRAG dual-level graph retrieval for multi-hop queries.
+
+        Note: mode="legacy" (default) preserves pre-existing unfiltered helper behavior;
+        non-legacy modes ("local", "global", "dual") enforce unconditional status=="INDEXED"
+        and fail-closed acl_groups filtering across all returned sources.
+        """
+        if mode not in {"legacy", "local", "global", "dual"}:
+            raise ValueError(f"Unsupported search_graph mode: {mode!r}")
+
         helper = getattr(self, "graph_store_helper", None)
-        if helper is None:
+        helper_docs: List[Document] = []
+        if helper is not None:
+            try:
+                docs = helper.find_related_chunks(query, max_documents)
+                for doc in docs or []:
+                    doc.metadata.setdefault("relevance_score", doc.metadata.get("vector_score", 0.75))
+                helper_docs = docs or []
+            except Exception as exc:
+                self.logger.warning(f"On-demand graph search skipped: {exc}")
+                helper_docs = []
+
+        if mode == "legacy":
+            return helper_docs
+
+        from handler.tools.lightrag_pilot import filter_authorized_docs, rrf_fuse
+
+        pilot = getattr(self, "lightrag_pilot", None)
+        pilot_docs: List[Document] = []
+        if pilot is not None:
+            try:
+                pilot_docs = pilot.retrieve(
+                    query,
+                    mode=mode,
+                    top_k=max_documents,
+                    user_context=user_context,
+                )
+            except Exception as exc:
+                self.logger.warning(f"LightRAG pilot search skipped: {exc}")
+                pilot_docs = []
+
+        # Enforce unconditional fail-closed status + ACL filtering across ALL fused sources
+        filtered_helper = filter_authorized_docs(helper_docs, user_context=user_context)
+        filtered_pilot = filter_authorized_docs(pilot_docs, user_context=user_context)
+        if not filtered_helper and not filtered_pilot:
             return []
-        try:
-            docs = helper.find_related_chunks(query, max_documents)
-            for doc in docs or []:
-                doc.metadata.setdefault("relevance_score", doc.metadata.get("vector_score", 0.75))
-            return docs or []
-        except Exception as exc:
-            self.logger.warning(f"On-demand graph search skipped: {exc}")
-            return []
+        if not filtered_pilot:
+            return filtered_helper[:max_documents]
+        if not filtered_helper:
+            return filtered_pilot[:max_documents]
+        return rrf_fuse([filtered_helper, filtered_pilot], k_rrf=60, top_k=max_documents)
 
     def _hybrid_qdrant_search(
         self,

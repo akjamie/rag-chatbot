@@ -1,0 +1,113 @@
+{
+  "corpus": [
+    {
+      "doc_id": "mh_doc_1",
+      "source": "service_catalog.md",
+      "page_content": "Service Orion delegates signing to Vault Core.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["Service Orion", "Vault Core"],
+      "themes": ["authentication"]
+    },
+    {
+      "doc_id": "mh_doc_2",
+      "source": "vault_policy.md",
+      "page_content": "Vault Core runs on HSM Slot 7.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["Vault Core", "HSM Slot 7"],
+      "themes": ["security"]
+    },
+    {
+      "doc_id": "mh_doc_3",
+      "source": "ingestion_pipeline.md",
+      "page_content": "Docling Worker writes tables to Qdrant Alias v2.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["Docling Worker", "Qdrant Alias v2"],
+      "themes": ["ingestion"]
+    },
+    {
+      "doc_id": "mh_doc_4",
+      "source": "canary_runbook.md",
+      "page_content": "Qdrant Alias v2 uses ragctl rollback.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["Qdrant Alias v2", "ragctl"],
+      "themes": ["canary"]
+    },
+    {
+      "doc_id": "mh_doc_5",
+      "source": "crag_router.md",
+      "page_content": "Adaptive Router escalates to Agentic Loop 3.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["Adaptive Router", "Agentic Loop 3"],
+      "themes": ["routing"]
+    },
+    {
+      "doc_id": "mh_doc_6",
+      "source": "grounding_gate.md",
+      "page_content": "Agentic Loop 3 enforces Strict Grounding Refusal.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["Agentic Loop 3", "Strict Grounding Refusal"],
+      "themes": ["safety"]
+    },
+    {
+      "doc_id": "mh_distractor_1",
+      "source": "misc_notes.md",
+      "page_content": "Which hardware module does each service indirectly depend on in operations.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["Monitoring Checklist"],
+      "themes": ["operations"]
+    },
+    {
+      "doc_id": "mh_distractor_2",
+      "source": "faq.md",
+      "page_content": "Which CLI tool rolls back output and what refusal policy follows escalation.",
+      "status": "INDEXED",
+      "acl_groups": ["public"],
+      "entities": ["SLA Dashboards"],
+      "themes": ["faq"]
+    }
+  ],
+  "relations": [
+    ["Service Orion", "DELEGATES_TO", "Vault Core"],
+    ["Vault Core", "USES_HARDWARE", "HSM Slot 7"],
+    ["Docling Worker", "WRITES_TO", "Qdrant Alias v2"],
+    ["Qdrant Alias v2", "MANAGED_BY", "ragctl"],
+    ["Adaptive Router", "ESCALATES_TO", "Agentic Loop 3"],
+    ["Agentic Loop 3", "ENFORCES", "Strict Grounding Refusal"]
+  ],
+  "queries": [
+    {
+      "id": "mh1",
+      "category": "multi_hop",
+      "tier": 1,
+      "complexity": "multi",
+      "query": "Which hardware module does Service Orion indirectly depend on?",
+      "expected_doc_ids": ["mh_doc_1", "mh_doc_2"],
+      "hops": 2
+    },
+    {
+      "id": "mh2",
+      "category": "multi_hop",
+      "tier": 1,
+      "complexity": "multi",
+      "query": "Which CLI tool rolls back Docling Worker output?",
+      "expected_doc_ids": ["mh_doc_3", "mh_doc_4"],
+      "hops": 2
+    },
+    {
+      "id": "mh3",
+      "category": "multi_hop",
+      "tier": 1,
+      "complexity": "multi",
+      "query": "What refusal policy follows Adaptive Router escalation?",
+      "expected_doc_ids": ["mh_doc_5", "mh_doc_6"],
+      "hops": 2
+    }
+  ]
+}
