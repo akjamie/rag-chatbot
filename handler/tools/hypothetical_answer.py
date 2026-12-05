@@ -2,6 +2,7 @@ import traceback
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from utils.llm_content import extract_text_content
 
 from config.common_settings import CommonConfig
 from utils.logging_util import logger
@@ -56,7 +57,7 @@ class HypotheticalAnswerGenerator:
             Return only the search-optimized answer:"""
 
             
-            response = self.llm.invoke([HumanMessage(content=prompt)]).content
+            response = extract_text_content(self.llm.invoke([HumanMessage(content=prompt)]))
             cleaned_response = self._clean_response(response)
             return cleaned_response
         except Exception as e:

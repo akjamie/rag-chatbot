@@ -11,6 +11,7 @@ from conversation.repositories import ConversationHistoryRepository
 from handler.agent.react_agent import ReActAgent, QueryResponse
 from observability.otel_tracer import RAGTracer
 from utils.logging_util import logger
+from utils.llm_content import extract_text_content
 from utils.prompt_loader import load_txt_prompt
 
 # Get absolute path to the project root
@@ -308,7 +309,7 @@ class QueryHandler:
             self.semantic_router_prompt.format(user_input=user_input)
         )
 
-        route = router_response.content.strip()
+        route = extract_text_content(router_response).strip()
         return route
 
     def _process_query(self, user_input: str, user_id: str, session_id: str, request_id: str, original_query: str) -> Dict[str, Any]:
@@ -337,6 +338,10 @@ class QueryHandler:
             )
             raise
 
+    def _handle_greeting(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Any:
+        """Alias for _process_greeting_query matching AC2 entry-point contract."""
+        return self._process_greeting_query(user_input, user_id, session_id, request_id)
+
     def _process_greeting_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
         """Process greeting messages with a friendly response"""
         self.logger.info(f"Processing greeting query, request_id:{request_id}, user_input:{user_id}")
@@ -352,7 +357,7 @@ class QueryHandler:
         User message: """ + user_input
         
         self.logger.debug(f"Greeting prompt: {greeting_prompt}")
-        response = self.llm.invoke(greeting_prompt).content.strip()
+        response = extract_text_content(self.llm.invoke(greeting_prompt)).strip()
         self.logger.debug(f"Greeting response: {response}")
         
         final_response = QueryResponse(answer=response, citations=[], suggested_questions=[], metadata={})

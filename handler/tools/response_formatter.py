@@ -7,6 +7,7 @@ from enum import Enum
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from utils.llm_content import extract_text_content
 
 from config.common_settings import CommonConfig
 from handler.tools.base_tool import BaseTool, ToolDescription, ToolCategory, ToolArgument
@@ -181,9 +182,9 @@ class ResponseFormatter(BaseTool[FormattedResponse]):
         Return ONLY ONE WORD."""
 
         try:
-            format_result = self.llm.invoke([
+            format_result = extract_text_content(self.llm.invoke([
                 HumanMessage(content=prompt.format(response=response))
-            ]).content.lower().strip()
+            ])).lower().strip()
 
             return format_result if format_result in ["chart", "table", "code", "markdown", "text"] else "text"
         except:
