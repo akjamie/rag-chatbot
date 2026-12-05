@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
 
 from utils.llm_content import extract_text_content
@@ -14,22 +13,24 @@ def test_extract_text_content_handles_str_list_blocks_dict_and_none():
     assert extract_text_content("  hello world  ") == "  hello world  "
     assert extract_text_content(None) == ""
     assert extract_text_content({"type": "text", "text": "from dict"}) == "from dict"
+    assert extract_text_content({"type": "thinking", "thinking": "secret"}) == ""
+    assert extract_text_content(object()) == ""
 
     msg_blocks = AIMessage(
         content=[
             {"type": "thinking", "thinking": "internal chain of thought"},
-            {"type": "text", "text": "greet"},
-            {"type": "text", "text": "ing"},
+            {"type": "text", "text": "Hello"},
+            {"type": "text", "text": "World"},
         ]
     )
-    assert extract_text_content(msg_blocks).strip() == "greeting"
+    assert extract_text_content(msg_blocks) == "Hello\nWorld"
 
-    assert extract_text_content(["part1 ", "part2"]) == "part1 part2"
+    assert extract_text_content(["foo", "bar"]) == "foo\nbar"
     assert extract_text_content(AIMessage(content="plain")) == "plain"
 
 
 def test_generic_query_handler_routes_and_greets_with_list_content():
-    """AC2: QueryHandler._route_query and _process_greeting_query handle Gemini list content blocks."""
+    """AC2: QueryHandler._route_query, _handle_greeting, and _process_greeting_query handle Gemini list blocks."""
     from handler.generic_query_handler import QueryHandler
 
     qh = QueryHandler.__new__(QueryHandler)
@@ -45,7 +46,7 @@ def test_generic_query_handler_routes_and_greets_with_list_content():
     route = qh._route_query("hi", "u1", "s1", "r1")
     assert route == "greeting"
 
-    greeting_res = qh._process_greeting_query("hi", "u1", "s1", "r1")
+    greeting_res = qh._handle_greeting("hi", "u1", "s1", "r1")
     assert greeting_res.answer == "Hello! How can I help?"
 
 
@@ -55,7 +56,7 @@ def test_handler_tools_handle_list_content_blocks():
     from handler.tools.query_expander import QueryExpander
     from handler.tools.response_critic import ResponseCritic
     from handler.tools.response_formatter import ResponseFormatter
-    from handler.tools.suggested_questions_generator import SuggestedQuestionsGenerator
+    from handler.tools.suggested_questions_generator import SuggestedQuestionsGenerator, QuestionContext
 
     mock_llm = MagicMock()
     mock_cfg = MagicMock()
@@ -66,7 +67,7 @@ def test_handler_tools_handle_list_content_blocks():
     fmt = ResponseFormatter(llm=mock_llm, config=mock_cfg)
     assert fmt._detect_output_format("How to deploy?") == "markdown"
 
-    # QueryExpander
+    # QueryExpander (PR #24 initializes self.logger in QueryExpander.__init__)
     mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "expanded query 1\nexpanded query 2"}])
     qe = QueryExpander(llm=mock_llm, config=mock_cfg)
     qe.logger = MagicMock()
@@ -79,20 +80,27 @@ def test_handler_tools_handle_list_content_blocks():
     ha.logger = MagicMock()
     assert ha.run("deploy") == "Hypothetical answer."
 
-    # ResponseCritic
-    mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "- Improve clarity"}])
+    # ResponseCritic: test BOTH _critique_response and _enhance_response
     rc = ResponseCritic.__new__(ResponseCritic)
     rc.llm = mock_llm
     rc.logger = MagicMock()
+    mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "- Missing details\n- Clarify SLA"}])
+    assert rc._critique_response("q", "orig", {"documents": [SimpleNamespace(content="doc", metadata={})]}) == [
+        "- Missing details",
+        "- Clarify SLA",
+    ]
+    mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "- Improve clarity"}])
     assert rc._enhance_response("q", "orig", {"documents": [SimpleNamespace(content="doc", metadata={})]}, ["- Improve clarity"]) == "- Improve clarity"
 
-    # SuggestedQuestionsGenerator
-    mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "1. Follow up?"}])
+    # SuggestedQuestionsGenerator: non-vacuous assertion on actual generated question
+    mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "1. How does Qdrant RRF work?"}])
     sq = SuggestedQuestionsGenerator.__new__(SuggestedQuestionsGenerator)
     sq.enabled = True
     sq.llm = mock_llm
     sq.logger = MagicMock()
     sq.max_questions = 3
     sq.prompt_template = "{original_query} {answer_content} {sources} {chat_history}"
-    ctx = SimpleNamespace(original_query="q", answer_content="ans", sources=[], chat_history=None)
-    assert isinstance(sq.run(ctx), list)
+    ctx = QuestionContext(original_query="q", answer_content="ans", sources=[{"content": "Qdrant RRF docs"}], chat_history=None)
+    questions = sq.run(ctx)
+    assert len(questions) == 1
+    assert "How does Qdrant RRF work?" in questions[0]

@@ -338,6 +338,10 @@ class QueryHandler:
             )
             raise
 
+    def _handle_greeting(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Any:
+        """Alias for _process_greeting_query matching AC2 entry-point contract."""
+        return self._process_greeting_query(user_input, user_id, session_id, request_id)
+
     def _process_greeting_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> Dict[str, Any]:
         """Process greeting messages with a friendly response"""
         self.logger.info(f"Processing greeting query, request_id:{request_id}, user_input:{user_id}")
