@@ -20,7 +20,7 @@ jobs:
           pip install -r requirements.txt
       - name: Run unit & integration tests
         run: |
-          pytest tests/handler/ tests/conversation/ tests/eval/ tests/config/test_common_settings.py tests/config/test_dependencies.py -v
+          pytest tests -v
       - name: Run Six-Layer Eval regression gate
         run: |
           python scripts/run_eval_gate.py --max-regression 0.02

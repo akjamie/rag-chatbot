@@ -329,7 +329,15 @@ class DocumentRetriever(BaseTool):
         mode: str = "legacy",
         user_context: Optional[Dict[str, Any]] = None,
     ) -> List[Document]:
-        """On-demand Neo4j / LightRAG dual-level graph retrieval for multi-hop queries."""
+        """On-demand Neo4j / LightRAG dual-level graph retrieval for multi-hop queries.
+
+        Note: mode="legacy" (default) preserves pre-existing unfiltered helper behavior;
+        non-legacy modes ("local", "global", "dual") enforce unconditional status=="INDEXED"
+        and fail-closed acl_groups filtering across all returned sources.
+        """
+        if mode not in {"legacy", "local", "global", "dual"}:
+            raise ValueError(f"Unsupported search_graph mode: {mode!r}")
+
         helper = getattr(self, "graph_store_helper", None)
         helper_docs: List[Document] = []
         if helper is not None:
@@ -366,6 +374,10 @@ class DocumentRetriever(BaseTool):
         filtered_pilot = filter_authorized_docs(pilot_docs, user_context=user_context)
         if not filtered_helper and not filtered_pilot:
             return []
+        if not filtered_pilot:
+            return filtered_helper[:max_documents]
+        if not filtered_helper:
+            return filtered_pilot[:max_documents]
         return rrf_fuse([filtered_helper, filtered_pilot], k_rrf=60, top_k=max_documents)
 
     def _hybrid_qdrant_search(

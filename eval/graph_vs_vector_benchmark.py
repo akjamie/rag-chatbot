@@ -98,6 +98,8 @@ def run_graph_vs_vector_benchmark(
     )
     return {
         "mode": "regression_guard",
+        "baseline_type": "lexical_proxy",
+        "note": "Deterministic offline regression fixture using lexical baseline proxy (not live BGE-M3/Qdrant).",
         "top_k": top_k,
         "k_rrf": k_rrf,
         "vector_only": vec_metrics,

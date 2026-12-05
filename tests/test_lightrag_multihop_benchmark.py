@@ -177,10 +177,28 @@ def test_document_retriever_search_graph_legacy_dual_and_fallbacks():
     assert "doc_h_q" not in dual_ids
     assert "doc_h_hr" not in dual_ids
 
-    # AC7: pilot=None fallback (still filters helper in non-legacy mode) and both=None fallback
+    # AC7: pilot=None fallback preserves helper relevance_score (0.75, not RRF 0.0164) and filters ACL
     retriever.lightrag_pilot = None
     fallback_out = retriever.search_graph("Project Apollo", max_documents=5, mode="dual", user_context={"acl_groups": ["eng"]})
     assert [d.metadata["doc_id"] for d in fallback_out] == ["doc_h_ok"]
+    assert fallback_out[0].metadata["relevance_score"] == 0.75
+
+    # Invalid mode raises ValueError
+    import pytest
+    with pytest.raises(ValueError, match="Unsupported search_graph mode"):
+        retriever.search_graph("Project Apollo", mode="duall")
+    with pytest.raises(ValueError, match="Unsupported LightRAGPilot mode"):
+        pilot.retrieve("Project Apollo", mode="duall")
+
+    # Exception in find_related_chunks is swallowed to []
+    failing_helper = MagicMock()
+    failing_helper.find_related_chunks.side_effect = RuntimeError("Neo4j down")
+    retriever.graph_store_helper = failing_helper
+    assert retriever.search_graph("Project Apollo", max_documents=5) == []
+
+    # top_k=0 returns []
+    from handler.tools.lightrag_pilot import rrf_fuse
+    assert rrf_fuse([docs], k_rrf=60, top_k=0) == []
 
     retriever.graph_store_helper = None
     assert retriever.search_graph("Project Apollo", max_documents=5, mode="dual") == []

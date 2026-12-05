@@ -72,6 +72,8 @@ def rrf_fuse(
     retrieval_level: Optional[str] = None,
 ) -> List[Document]:
     """Fuse ranked document lists using Reciprocal Rank Fusion (equal weights 1.0)."""
+    if int(top_k) <= 0:
+        return []
     scores: Dict[str, float] = defaultdict(float)
     best_docs: Dict[str, Document] = {}
 
@@ -86,7 +88,7 @@ def rrf_fuse(
             if key not in best_docs:
                 best_docs[key] = doc
 
-    ordered_keys = sorted(scores.keys(), key=lambda k: scores[k], reverse=True)[: max(1, int(top_k))]
+    ordered_keys = sorted(scores.keys(), key=lambda k: scores[k], reverse=True)[: int(top_k)]
     fused: List[Document] = []
     for key in ordered_keys:
         src = best_docs[key]
@@ -246,10 +248,14 @@ class LightRAGPilot:
         user_context: Optional[Dict[str, Any]] = None,
     ) -> List[Document]:
         """Retrieve authorized INDEXED documents in local, global, or dual RRF mode."""
+        if mode not in {"local", "global", "dual"}:
+            raise ValueError(f"Unsupported LightRAGPilot mode: {mode!r}")
+        if int(top_k) <= 0:
+            return []
         if mode == "local":
-            return self._local_retrieve(query, user_context)[: max(1, int(top_k))]
+            return self._local_retrieve(query, user_context)[: int(top_k)]
         if mode == "global":
-            return self._global_retrieve(query, user_context)[: max(1, int(top_k))]
+            return self._global_retrieve(query, user_context)[: int(top_k)]
 
         local_docs = self._local_retrieve(query, user_context)
         global_docs = self._global_retrieve(query, user_context)
