@@ -49,8 +49,8 @@ class DocumentRetriever(BaseTool):
         self.config = config
         self.logger = logger
         self.lightrag_pilot = lightrag_pilot
-        self.query_expander = QueryExpander(self.llm)
-        self.hypothetical_generator = HypotheticalAnswerGenerator(self.llm)
+        self.query_expander = QueryExpander(self.llm, config)
+        self.hypothetical_generator = HypotheticalAnswerGenerator(config)
         self.nlp = self.config.get_nlp_spacy()
 
         if self.config.get_query_config("search.graph_search_enabled", False):
