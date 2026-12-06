@@ -1,0 +1,9 @@
+schema: agentic-repo-change
+created: 2026-12-06
+requirement: "Fix ReActAgent ToolDescription.args mismatch and greeting routing, and add structured SSE debug trace events (LLM, tool calls, inputs/outputs, timings) for /chat/stream"
+grillMode: "batch"
+changeType: "fix"
+workflowMode: "spec-first"
+governanceMode: "auto"
+level: "L2"
+levelReason: "Touches Graphify AST architectural hub: handler/tools/base_tool.py (69 inbound refs)"
