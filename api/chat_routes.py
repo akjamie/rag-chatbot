@@ -35,6 +35,8 @@ async def process_query(
         authorization: str | None = Header(default=None)
 ):
     logger.info(f"Received query: {request.user_input}")
+    session_id = x_session_id or get_id()
+    request_id = x_request_id or get_id()
 
     try:
         query_handler = QueryHandler(
@@ -45,15 +47,15 @@ async def process_query(
         result = await query_handler.handle_async(
             user_input=request.user_input,
             user_id=x_user_id,
-            session_id=x_session_id,
-            request_id=x_request_id
+            session_id=session_id,
+            request_id=request_id
         )
 
         result_data = result.to_dict() if hasattr(result, "to_dict") else result
         return JSONResponse(content=QueryResponse(
             data=result_data,
             user_input=request.user_input
-        ).model_dump(), headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""})
+        ).model_dump(), headers={"X-User-Id": x_user_id or "", "X-Session-Id": session_id, "X-Request-Id": request_id})
 
     except ValueError as e:
         logger.error(traceback.format_exc())
@@ -62,7 +64,7 @@ async def process_query(
                 "error_message": str(e),
                 "error_code": "BAD_REQUEST"
             },
-            status_code=400, headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
+            status_code=400, headers={"X-User-Id": x_user_id or "", "X-Session-Id": session_id, "X-Request-Id": request_id}
         )
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -72,7 +74,7 @@ async def process_query(
                 "error_code": "INTERNAL_SERVER_ERROR"
             },
             status_code=500,
-            headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
+            headers={"X-User-Id": x_user_id or "", "X-Session-Id": session_id, "X-Request-Id": request_id}
         )
 
 
@@ -87,6 +89,8 @@ async def stream_query(
 ):
     """Stream typed chat completion SSE responses"""
     logger.info(f"Received streaming query: {request.user_input}")
+    session_id = x_session_id or get_id()
+    request_id = x_request_id or get_id()
 
     try:
         query_handler = QueryHandler(
@@ -99,16 +103,16 @@ async def stream_query(
             query_handler.handle_stream(
                 user_input=request.user_input,
                 user_id=x_user_id,
-                session_id=x_session_id,
-                request_id=x_request_id,
+                session_id=session_id,
+                request_id=request_id,
                 is_disconnected=raw_request.is_disconnected,
                 debug=request.debug,
             ),
             media_type='text/event-stream',
             headers={
                 "X-User-Id": x_user_id or "",
-                "X-Session-Id": x_session_id or "",
-                "X-Request-Id": x_request_id or ""
+                "X-Session-Id": session_id,
+                "X-Request-Id": request_id
             }
         )
 
@@ -120,7 +124,7 @@ async def stream_query(
                 "error_code": "BAD_REQUEST"
             },
             status_code=400,
-            headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
+            headers={"X-User-Id": x_user_id or "", "X-Session-Id": session_id, "X-Request-Id": request_id}
         )
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -130,7 +134,7 @@ async def stream_query(
                 "error_code": "INTERNAL_SERVER_ERROR"
             },
             status_code=500,
-            headers={"X-User-Id": x_user_id or "", "X-Session-Id": x_session_id or "", "X-Request-Id": x_request_id or ""}
+            headers={"X-User-Id": x_user_id or "", "X-Session-Id": session_id, "X-Request-Id": request_id}
         )
 
 
