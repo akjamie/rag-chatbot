@@ -272,7 +272,7 @@ class ReActAgent:
                 metadata={"tools_used": result.get("intermediate_steps", [])}
             ))
 
-            return self._create_query_response(result, query)
+            return await asyncio.to_thread(self._create_query_response, result, query)
 
         except Exception as e:
             self.logger.error(f"Query processing failed: {str(e)}")
