@@ -1,17 +1,19 @@
 import traceback
-from typing import List
+from typing import List, Optional
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from utils.llm_content import extract_text_content
 
 from config.common_settings import CommonConfig
+from utils.logging_util import logger
 
 
 class QueryExpander:
-    def __init__(self, llm: BaseChatModel, config: CommonConfig):
+    def __init__(self, llm: BaseChatModel, config: Optional[CommonConfig] = None):
         self.config = config
         self.llm = llm
+        self.logger = logger
 
     def run(self, query: str) -> List[str]:
         try:
