@@ -1,31 +1,31 @@
 # ASdlc Latest Risk Assessment Snapshot
-# Generated at: 2026-12-06T08:54:36.158Z
-# Change: fix-mdctaskfactory-python-3-12 (seq: 2)
+# Generated at: 2026-12-06T08:55:41.922Z
+# Change: fix-mdctaskfactory-python-3-12 (seq: 3)
 
 schema_version: 1
 change_id: fix-mdctaskfactory-python-3-12
-seq: 2
-prev_hash: 37b8414bd8f00ad733c04d70c5be2d4af1ff8bdbc687e07799bb4cd400f10988
-timestamp: 2026-12-06T08:54:36.158Z
+seq: 3
+prev_hash: 06960d41a799b87c7832b5a7a22902d2db509de6bd7d7f99d9f82d8fd0acb946
+timestamp: 2026-12-06T08:55:41.922Z
 actor:
   type: system
   id: asdlc
-stage: spec
+stage: impl
 role: primary
 compared_to: null
 status: ready
-verdict: ok
+verdict: escalated
 defaulted_cause: null
 change_type: fix
 source:
-  base_sha: HEAD
-  head_sha: null
+  base_sha: main
+  head_sha: HEAD
   harness_rules_version: 2026.10.0
   engine_version: 1.9.0
   task_ref: null
   models: []
 risk:
-  level: L1
+  level: L2
   confidence: high
 vectors:
   v1_intent:
@@ -44,23 +44,43 @@ vectors:
     mandatory_human_review: false
     no_signal: true
   v3_topology:
-    level: L1
+    level: L2
     confidence: high
-    evidence: []
+    evidence:
+      - id: V3_HARD_API_CONTRACT
+        kind: rule_hit
+        rule_id: HARD_API_CONTRACT
+        signal: hard
+        summary: Modifies public API contracts, controllers, routers, or schemas (Spring
+          Boot, FastAPI, NestJS, Go, Proto, OpenAPI) (api/chat_routes.py)
+        source: api/chat_routes.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in api/chat_routes.py
+        source: api/chat_routes.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in api/chat_routes.py
+        source: api/chat_routes.py
     unresolved: []
     mandatory_human_review: false
-    no_signal: true
+    no_signal: false
 governance:
-  workflow_mode: single-pr
-  spec_approval: automatic
-  implementation_review: ai
-  auto_approval: enabled
+  workflow_mode: spec-first
+  spec_approval: human
+  implementation_review: ai+human
+  auto_approval: disabled
   mode: auto
-reason_codes: []
+reason_codes:
+  - ESCALATED_IN_IMPL
+  - HARD_RULE_HIT
 observations: []
 transition:
   from_level: L1
-  to_level: L1
-  direction: same
-  triggers: []
-hash: 06960d41a799b87c7832b5a7a22902d2db509de6bd7d7f99d9f82d8fd0acb946
+  to_level: L2
+  direction: up
+  triggers:
+    - Level escalated from L1 to L2
+hash: e675d4fd5f7ad31cc0da9d2bc4cfedbdbae2ea6238b1a687ca996d397dee2350
