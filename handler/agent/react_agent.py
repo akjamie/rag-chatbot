@@ -375,7 +375,13 @@ class ReActAgent:
                 )
 
             suggested_questions = []
-            if self.question_generator and self.question_generator.is_enabled:
+            qgen = self.question_generator
+            qgen_enabled = (
+                qgen.is_enabled()
+                if qgen and callable(getattr(qgen, "is_enabled", None))
+                else bool(getattr(qgen, "is_enabled", False))
+            )
+            if qgen and qgen_enabled:
                 try:
                     suggested_questions = self.question_generator.run(
                         QuestionContext(

@@ -28,15 +28,28 @@ Ensure Python 3.12 `asyncio.create_task(..., context=...)` compatibility in `MDC
 - [ ] AC2: `stream_query` and `process_query` generate non-empty `request_id` and `session_id` when omitted and return them in `X-Request-Id` / `X-Session-Id` headers (test: tests/handler/test_runtime_mdc_and_chat_routes.py)
 
 ### Requirement: SuggestedQuestionsGenerator Enablement Check
-`SuggestedQuestionsGenerator.run` MUST check `self.is_enabled` (falling back to `self.enabled` if explicitly set) so configured instances do not raise `AttributeError`.
+`SuggestedQuestionsGenerator.run` and `ReActAgent._create_query_response` MUST evaluate `is_enabled()` (falling back to `self.enabled` or boolean attribute if explicitly set in mocks) so configured instances respect enable/disable flags without raising `AttributeError`.
 
-#### Scenario: Configured SuggestedQuestionsGenerator runs without AttributeError
+#### Scenario: Configured SuggestedQuestionsGenerator respects enabled and disabled config
 - **GIVEN** a `SuggestedQuestionsGenerator(llm, config)` initialized via `CommonConfig`
-- **WHEN** `run(QuestionContext(...))` is called
-- **THEN** it checks enablement via `is_enabled` without raising `AttributeError: 'SuggestedQuestionsGenerator' object has no attribute 'enabled'`
+- **WHEN** `config.get_query_config(...)` returns `True` and `run(QuestionContext(...))` is called
+- **THEN** it invokes the LLM and returns generated questions without raising `AttributeError`
+- **WHEN** `config.get_query_config(...)` returns `False` and `run(QuestionContext(...))` is called
+- **THEN** it short-circuits and returns `[]` without invoking the LLM
 
 **Acceptance criteria**
-- [ ] AC3: `SuggestedQuestionsGenerator(llm, config).run(QuestionContext(...))` executes without raising `AttributeError` on `enabled` (test: tests/handler/test_runtime_mdc_and_chat_routes.py)
+- [ ] AC3: `SuggestedQuestionsGenerator(llm, config).run(...)` calls `is_enabled()` (short-circuiting to `[]` when disabled, returning questions when enabled) and `ReActAgent._create_query_response` respects `is_enabled()` (test: tests/handler/test_runtime_mdc_and_chat_routes.py)
+
+### Requirement: Non-Blocking ReActAgent Post-Processing
+`ReActAgent.process_query` MUST offload `_create_query_response` via `asyncio.to_thread` so synchronous citation extraction and follow-up question generation do not block the event loop.
+
+#### Scenario: process_query offloads _create_query_response to worker thread
+- **GIVEN** an async `ReActAgent.process_query` invocation
+- **WHEN** `agent_executor.ainvoke` completes
+- **THEN** `_create_query_response` executes via `asyncio.to_thread` and returns a valid `QueryResponse`
+
+**Acceptance criteria**
+- [ ] AC4: `ReActAgent.process_query` offloads `_create_query_response` via `asyncio.to_thread` and returns the resulting `QueryResponse` (test: tests/handler/test_runtime_mdc_and_chat_routes.py)
 
 ## Constraints & NFRs
 - Preserves existing `SuggestedQuestionsGenerator.__new__` unit tests that set `.enabled = True`.
