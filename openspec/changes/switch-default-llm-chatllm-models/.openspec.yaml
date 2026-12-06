@@ -1,0 +1,9 @@
+schema: agentic-repo-change
+created: 2026-12-06
+requirement: "Switch default llm and chatllm models to Qwen qwen3.8-flash via DashScope compatible-mode provider"
+grillMode: "none"
+changeType: "change"
+workflowMode: "single-pr"
+governanceMode: "auto"
+level: "L1"
+levelReason: "bounded local module change"
