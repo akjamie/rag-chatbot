@@ -63,7 +63,7 @@ class QueryHandler:
 
         # Process based on routing result, curretly we only support greeting and domain query, in the future we will support more types if any.
         if route == "GREETING":
-            return self._process_greeting_query(user_input, user_id, session_id, request_id)
+            return self._handle_greeting(user_input, user_id, session_id, request_id)
         elif route == "DOMAIN_QUERY":
             return self._process_domain_query(user_input, user_id, session_id, request_id)
         else:  # UNKNOWN
@@ -156,7 +156,7 @@ class QueryHandler:
             if route == "GREETING":
                 async def _greet():
                     return await asyncio.to_thread(
-                        self._process_greeting_query, user_input, user_id, session_id, request_id
+                        self._handle_greeting, user_input, user_id, session_id, request_id
                     )
 
                 return await self._run_with_trace(

@@ -13,6 +13,8 @@ def test_extract_text_content_handles_str_list_blocks_dict_and_none():
     assert extract_text_content("  hello world  ") == "  hello world  "
     assert extract_text_content(None) == ""
     assert extract_text_content({"type": "text", "text": "from dict"}) == "from dict"
+    assert extract_text_content({"content": "hello"}) == "hello"
+    assert extract_text_content([{"type": "unknown_block", "foo": "bar"}, {"type": "text", "text": "ok"}]) == "ok"
     assert extract_text_content({"type": "thinking", "thinking": "secret"}) == ""
     assert extract_text_content(object()) == ""
 
@@ -62,10 +64,10 @@ def test_handler_tools_handle_list_content_blocks():
     mock_cfg = MagicMock()
     mock_cfg.get_model.return_value = mock_llm
 
-    # ResponseFormatter
-    mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "markdown\n"}])
+    # ResponseFormatter: exercise _confirm_format_llm (returns non-fallback "code" to prove extract_text_content ran)
+    mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "code\n"}])
     fmt = ResponseFormatter(llm=mock_llm, config=mock_cfg)
-    assert fmt._detect_output_format("How to deploy?") == "markdown"
+    assert fmt._confirm_format_llm("```python\nprint(1)\n```", "How to deploy?") == "code"
 
     # QueryExpander (PR #24 initializes self.logger in QueryExpander.__init__)
     mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "expanded query 1\nexpanded query 2"}])
