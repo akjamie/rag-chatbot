@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from utils.llm_content import extract_text_content
 import time
 
 from config.common_settings import CommonConfig
@@ -137,7 +138,7 @@ class ResponseCritic(BaseTool):
         - Structure needs better organization for clarity"""
 
         try:
-            result = self.llm.invoke([HumanMessage(content=prompt)]).content
+            result = extract_text_content(self.llm.invoke([HumanMessage(content=prompt)]))
             return [line.strip() for line in result.split('\n') if line.strip() and line.startswith('-')]
         except Exception as e:
             self.logger.error(f"Critique failed: {str(e)}")
@@ -193,7 +194,7 @@ class ResponseCritic(BaseTool):
         Generate the enhanced response now, try to ensure the output length does not exceed 200 characters"""
 
         try:
-            return self.llm.invoke([HumanMessage(content=prompt)]).content
+            return extract_text_content(self.llm.invoke([HumanMessage(content=prompt)]))
         except Exception as e:
             self.logger.error(f"Enhancement failed: {str(e)}, stack:{traceback.format_exc()}")
             return original_response

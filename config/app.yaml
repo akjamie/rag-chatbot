@@ -12,7 +12,8 @@ app:
 #      type: "ollama"
 #      model: "qwen2.5"
       type: "gemini"
-      model: "gemini-2.0-flash-exp"
+      # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
+      model: "gemini-4-hydrogen"
 #      type: anthropic
 #      model: claude-3-sonnet-20240229
     chatllm:
@@ -20,7 +21,8 @@ app:
 #      type: "qwen"
 #      model: "qwen2.5"
       type: "gemini"
-      model: "gemini-2.0-flash-exp"
+      # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
+      model: "gemini-4-hydrogen"
 #      type: "ollama"
 #      model: "llama3.1"
     rerank:
