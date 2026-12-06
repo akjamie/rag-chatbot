@@ -74,7 +74,8 @@ class SuggestedQuestionsGenerator(BaseTool):
 
     def run(self, context: QuestionContext) -> List[str]:
         """Generate suggested follow-up questions"""
-        if not self.enabled:
+        enabled = self.enabled if hasattr(self, "enabled") else self.is_enabled
+        if not enabled:
             return []
             
         try:

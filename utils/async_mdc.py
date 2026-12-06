@@ -41,21 +41,30 @@ class MDCTaskFactory:
     """Task factory that automatically preserves MDC context"""
     
     @staticmethod
-    def create_task(loop: asyncio.AbstractEventLoop, coro: Any, *, name: str = None) -> asyncio.Task:
-        """Create a new task with MDC context preservation"""
-        # Capture current context
-        context = MDCContext.get_context()
-        
+    def create_task(
+        loop: asyncio.AbstractEventLoop,
+        coro: Any,
+        *,
+        name: str = None,
+        context: Any = None,
+        **kwargs: Any,
+    ) -> asyncio.Task:
+        """Create a new task with MDC context preservation (Python 3.12+ context-compatible)."""
+        mdc_context = MDCContext.get_context()
+
         async def wrapped_coro():
             try:
                 # Restore context at task start
-                MDCContext.set_context(**context)
+                MDCContext.set_context(**mdc_context)
                 return await coro
             finally:
                 # Clean up at task end
                 MDCContext.clear_context()
-                
-        return asyncio.Task(wrapped_coro(), loop=loop, name=name)
+
+        task_kwargs: Dict[str, Any] = {"loop": loop, "name": name}
+        if context is not None:
+            task_kwargs["context"] = context
+        return asyncio.Task(wrapped_coro(), **task_kwargs)
 
 def setup_mdc():
     """Initialize MDC handling for the active running event loop (no-op at sync import time)."""

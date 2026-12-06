@@ -1,0 +1,9 @@
+schema: agentic-repo-change
+created: 2026-12-06
+requirement: "Fix MDCTaskFactory Python 3.12 context kwarg, missing request_id and session_id generation in chat_routes, and SuggestedQuestionsGenerator.is_enabled"
+grillMode: "none"
+changeType: "fix"
+workflowMode: "single-pr"
+governanceMode: "auto"
+level: "L1"
+levelReason: "bounded local module change"
