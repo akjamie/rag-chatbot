@@ -14,7 +14,7 @@ Ensure `ReActAgent` and all `BaseTool` implementations conform to the canonical 
 - **THEN** `_convert_to_langchain_tools` converts every enabled tool using `desc.args` and `ToolArgument.optional` without raising `AttributeError`
 
 **Acceptance criteria**
-- [ ] AC1: `ReActAgent(llm, config)` initializes all enabled `BaseTool` instances using `desc.args` without raising `AttributeError: 'ToolDescription' object has no attribute 'arguments'` (test: tests/handler/test_reactagent_and_debug_trace.py)
+- [ ] AC1: `ReActAgent(llm, config)` initializes its wired `BaseTool` instances (`DocumentRetriever`, `TavilyWebSearch` when enabled) using `desc.args` without raising `AttributeError: 'ToolDescription' object has no attribute 'arguments'` (test: tests/handler/test_reactagent_and_debug_trace.py)
 - [ ] AC2: Accessing `.description` on `CitationExtractor` and `SuggestedQuestionsGenerator` returns a `ToolDescription` with `args` (`Dict[str, ToolArgument]`) and `return_type` without raising `TypeError` (test: tests/handler/test_reactagent_and_debug_trace.py)
 
 ### Requirement: Normalized Greeting Routing in QueryHandler
@@ -50,6 +50,7 @@ Ensure `ReActAgent` and all `BaseTool` implementations conform to the canonical 
 
 ## Constraints & NFRs
 - Trace `input`/`output` previews MUST redact secret/token keys, Bearer tokens, and PII patterns, and truncate strings to 500 characters.
+- `features.debug_trace_enabled` MUST default to `False` (fail-closed) when omitted from configuration.
 - User-facing `event: error` payloads MUST remain sanitized regardless of `debug`.
 
 ## Out of Scope

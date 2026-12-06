@@ -2,7 +2,7 @@
 
 ## Architecture & Component Interaction
 
-`QueryHandler.handle_stream` executes `handle_async` inside an `asyncio.create_task` and polls `asyncio.wait({task}, timeout=0.05)`. To emit real-time per-node `event: trace` frames without blocking until `handle_async` completes, `handle_stream` creates an `asyncio.Queue` when `debug_active` is `True` and passes a thread-safe `trace_callback` (`loop.call_soon_threadsafe(queue.put_nowait, frame)`) into `handle_async`. On every polling tick (and once after `task` finishes), `handle_stream` drains `queue` and `yield`s `self._format_sse("trace", frame)`.
+`QueryHandler.handle_stream` executes `handle_async` inside an `asyncio.create_task` and polls `asyncio.wait({task}, timeout=0.05)`. To emit real-time per-node `event: trace` frames without blocking until `handle_async` completes, `handle_stream` creates an `asyncio.Queue` when `debug_active` is `True` and passes a thread-safe `trace_callback` (`loop.call_soon_threadsafe(queue.put_nowait, frame)`) into `handle_async`. `handle_async` binds that callback to a `contextvars.ContextVar` (propagating automatically across `asyncio.to_thread` in Python 3.12), so `ReActAgent._convert_to_langchain_tools`'s tool-call wrapper (and `LangGraphRAGAgent` if enabled) emits `node: "retriever"` / `node: "llm"` frames without altering `BaseTool.run` signatures. On every polling tick (and once after `task` finishes), `handle_stream` drains `queue` and `yield`s `self._format_sse("trace", frame)`.
 
 ```mermaid
 sequenceDiagram
@@ -85,5 +85,5 @@ sequenceDiagram
 - Existing `status`, `token`, `final`, `error`, and `done` SSE frames remain backward-compatible; `event: error` remains sanitized.
 
 ## Security & Operational NFRs
-- **Server-side Debug Gating**: `debug` trace emission is gated by server config (`features.debug_trace_enabled`, defaulting to `true` in local/dev `app.yaml` and overridable to `false` in production) so untrusted callers cannot force trace emission when disabled server-side.
+- **Server-side Debug Gating (Fail-Closed)**: `features.debug_trace_enabled` defaults to **`False`** in code when omitted or unset in config; only local/dev `config/app.yaml` explicitly sets `features.debug_trace_enabled: true`, ensuring production deployments never expose trace payloads unless explicitly enabled.
 - **Redaction & Bounded Payloads**: A trace sanitizer redacts secret keys (`authorization`, `api_key`, `token`, `password`, `secret`), Bearer tokens, and email/phone PII patterns before truncating string values to 500 characters.

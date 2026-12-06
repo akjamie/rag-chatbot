@@ -19,8 +19,10 @@ End-to-end testing of `POST /chat/stream` uncovered two blocking runtime issues 
 
 ## Impact
 - `api/chat_routes.py` (`QueryRequest.debug`, `stream_query` -> `handle_stream` wiring)
-- `handler/generic_query_handler.py` (`handle_stream(..., debug=False)`, `handle_async(..., trace_callback=None)`, `_normalize_route`, `asyncio.Queue` trace draining, redaction helper)
-- `handler/agent/react_agent.py` (`_convert_to_langchain_tools`, `_create_args_schema`)
+- `handler/generic_query_handler.py` (`handle_stream(..., debug=False)`, `handle_async(..., trace_callback=None)`, `_normalize_route`, `asyncio.Queue` + `ContextVar` trace propagation, redaction helper)
+- `handler/agent/react_agent.py` (`_convert_to_langchain_tools`, `_create_args_schema`, tool-invocation trace wrapper)
+- `handler/agent/langgraph_rag_agent.py` (optional retriever/llm trace emission via active trace callback)
+- `config/app.yaml` (`features.debug_trace_enabled: true` for local/dev; code default `False`)
 - `handler/tools/citation_extractor.py`, `handler/tools/suggested_questions_generator.py`
 - `tests/handler/test_reactagent_and_debug_trace.py`
 
