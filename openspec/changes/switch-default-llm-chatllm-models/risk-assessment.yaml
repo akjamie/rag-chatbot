@@ -1,31 +1,31 @@
 # ASdlc Latest Risk Assessment Snapshot
-# Generated at: 2026-12-06T11:07:55.417Z
-# Change: switch-default-llm-chatllm-models (seq: 2)
+# Generated at: 2026-12-06T11:08:50.672Z
+# Change: switch-default-llm-chatllm-models (seq: 3)
 
 schema_version: 1
 change_id: switch-default-llm-chatllm-models
-seq: 2
-prev_hash: c8667f4c1fa5224af8dc4c1e581844c85c87ad90155273c462c36ec043698022
-timestamp: 2026-12-06T11:07:55.417Z
+seq: 3
+prev_hash: 3ebf39623021fa5ba3ad6d25ddc22139e312696cfeefa5279afdb75b12d6b219
+timestamp: 2026-12-06T11:08:50.672Z
 actor:
   type: system
   id: asdlc
-stage: spec
+stage: impl
 role: primary
 compared_to: null
 status: ready
-verdict: ok
+verdict: escalated
 defaulted_cause: null
 change_type: feature
 source:
-  base_sha: HEAD
-  head_sha: null
+  base_sha: main
+  head_sha: HEAD
   harness_rules_version: 2026.10.0
   engine_version: 1.9.0
   task_ref: null
   models: []
 risk:
-  level: L1
+  level: L2
   confidence: high
 vectors:
   v1_intent:
@@ -44,23 +44,32 @@ vectors:
     mandatory_human_review: false
     no_signal: true
   v3_topology:
-    level: L1
+    level: L2
     confidence: high
-    evidence: []
+    evidence:
+      - id: V3_GRAPHIFY_GOD_NODE
+        kind: topology_centrality
+        signal: hard
+        summary: "Touches Graphify AST architectural hub: config/common_settings.py (87
+          inbound refs)"
+        source: config/common_settings.py
     unresolved: []
     mandatory_human_review: false
-    no_signal: true
+    no_signal: false
 governance:
-  workflow_mode: single-pr
-  spec_approval: automatic
-  implementation_review: ai
-  auto_approval: enabled
+  workflow_mode: spec-first
+  spec_approval: human
+  implementation_review: ai+human
+  auto_approval: disabled
   mode: auto
-reason_codes: []
+reason_codes:
+  - ESCALATED_IN_IMPL
+  - HARD_RULE_HIT
 observations: []
 transition:
   from_level: L1
-  to_level: L1
-  direction: same
-  triggers: []
-hash: 3ebf39623021fa5ba3ad6d25ddc22139e312696cfeefa5279afdb75b12d6b219
+  to_level: L2
+  direction: up
+  triggers:
+    - Level escalated from L1 to L2
+hash: b8e758d3a66fb8df24847bf5c7015d00f46f240a7127b3c8e2044631ee66b537
