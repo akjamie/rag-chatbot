@@ -22,6 +22,7 @@ from observability.otel_tracer import RAGTracer
 from utils.id_util import get_id
 from utils.logging_util import logger
 from utils.llm_content import extract_text_content
+from utils.laya_router import LayaSystem1Client
 from utils.prompt_loader import load_txt_prompt
 
 # Get absolute path to the project root
@@ -117,8 +118,12 @@ class QueryHandler:
         emit_trace(
             node,
             "end",
-            model=model,
-            output=self._trace_output_summary(result),
+            model=(getattr(self, "_last_router_model", None) or model) if node == "router" else model,
+            output=(
+                {"result": result, "confidence": getattr(self, "_last_router_confidence", None)}
+                if node == "router" and getattr(self, "_last_router_confidence", None) is not None
+                else self._trace_output_summary(result)
+            ),
             duration_ms=elapsed_ms(start),
         )
         return result
@@ -452,15 +457,45 @@ class QueryHandler:
             return "DOMAIN_QUERY"
         return match.group(0)
 
+    def _get_laya_router(self) -> Optional[LayaSystem1Client]:
+        if getattr(self, "laya_router", None) is not None:
+            return self.laya_router
+        config = getattr(self, "config", None)
+        if config is None or not hasattr(config, "get_router_config"):
+            return None
+        router_cfg = config.get_router_config()
+        if not router_cfg.get("enabled") or router_cfg.get("type") != "laya":
+            return None
+        self.laya_router = LayaSystem1Client(
+            url=router_cfg["url"],
+            confidence_threshold=router_cfg["confidence_threshold"],
+            timeout_seconds=router_cfg["timeout_seconds"],
+        )
+        return self.laya_router
+
     def _route_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> str:
-        """Route the query to appropriate handler based on semantic content"""
+        """Route the query via local Laya System 1 when enabled, falling back to System 2 LLM."""
         self.logger.info(f"Routing query, user_input:{user_input}, request_id:{request_id}")
+        self._last_router_model = None
+        self._last_router_confidence = None
+
+        laya_client = self._get_laya_router()
+        if laya_client is not None:
+            laya_res = laya_client.classify(user_input)
+            if laya_res is not None:
+                self._last_router_model = laya_res.model
+                self._last_router_confidence = laya_res.confidence
+                self.logger.info(
+                    f"Laya System 1 routed query to {laya_res.route} (confidence={laya_res.confidence:.2f})"
+                )
+                return laya_res.route
 
         router_response = self.llm.invoke(
             self.semantic_router_prompt.format(user_input=user_input)
         )
 
         route = extract_text_content(router_response).strip()
+        self._last_router_model = self._trace_model_name()
         return self._normalize_route(route)
 
     def _process_query(self, user_input: str, user_id: str, session_id: str, request_id: str, original_query: str) -> Dict[str, Any]:

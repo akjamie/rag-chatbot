@@ -1,0 +1,71 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-12-06T14:37:20.613Z
+# Change: laya-system-1-local-router (seq: 2)
+
+schema_version: 1
+change_id: laya-system-1-local-router
+seq: 2
+prev_hash: e582d06df6b7a08c9483c66f7e6e6aca6e963e3d8a74f515e2d836b562a041ca
+timestamp: 2026-12-06T14:37:20.613Z
+actor:
+  type: system
+  id: asdlc
+stage: spec
+role: primary
+compared_to: null
+status: ready
+verdict: ok
+defaulted_cause: null
+change_type: chore
+source:
+  base_sha: HEAD
+  head_sha: null
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L1
+  confidence: high
+vectors:
+  v1_intent:
+    level: L0
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence:
+      - id: V1_AI_TEST_EVALUATION
+        kind: scanner_result
+        signal: soft
+        summary: "Deterministic Heuristic Baseline: Change is strictly confined to test
+          suites, mocks, and test assertions."
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+  v3_topology:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+governance:
+  workflow_mode: single-pr
+  spec_approval: automatic
+  implementation_review: ai
+  auto_approval: enabled
+  mode: auto
+reason_codes: []
+observations: []
+transition:
+  from_level: L1
+  to_level: L1
+  direction: same
+  triggers: []
+hash: 15c174d268d883e8e500d19ba6e58552893f5ea54a23a734524b8afa644b6650

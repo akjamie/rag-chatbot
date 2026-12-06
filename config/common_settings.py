@@ -159,6 +159,17 @@ class CommonConfig:
         self.logger.info(f"Get tokenizer by model name: {model_path}")
         from transformers import AutoTokenizer
         return AutoTokenizer.from_pretrained(model_path)
+    def get_router_config(self) -> Dict[str, Any]:
+        """Get System 1 router configuration (fails closed to disabled when omitted)."""
+        router_cfg = self.config.get("app", {}).get("models", {}).get("router", {}) or {}
+        return {
+            "enabled": bool(router_cfg.get("enabled", False)),
+            "type": router_cfg.get("type", "laya"),
+            "url": router_cfg.get("url", "http://127.0.0.1:8002"),
+            "confidence_threshold": float(router_cfg.get("confidence_threshold", 0.65)),
+            "timeout_seconds": float(router_cfg.get("timeout_seconds", 2.0)),
+        }
+
     def get_model(self, type):
         """Get model by type"""
         self.logger.info(f"Get model by type: {type}")
