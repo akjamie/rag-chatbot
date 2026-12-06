@@ -68,6 +68,8 @@ app:
         default: markdown
         detect_from_query: true
         include_metadata: true
+    features:
+      debug_trace_enabled: true
     metrics:
       enabled: true
       store_in_db: true

@@ -44,6 +44,11 @@ asdlc apply <CHANGE_ID> [--auto-pr] [--target-branch <ref>] --agent
 1. Open and read `openspec/changes/<CHANGE_ID>/tasks.md`.
 2. Inspect the spec requirements in `openspec/changes/<CHANGE_ID>/specs/**/*.md` to understand the acceptance criteria (`AC<n>`) and required test mappings (`(test: <path>)`).
 3. Identify the next unchecked task (`- [ ]`).
+4. **Sync to Host Todo UI**: Run `asdlc status <CHANGE_ID> --json` and inspect `.tasks` (`[{ id, text, done, verified, section }]`). If `.tasks` is missing or empty, or your host has no native Todo/Plan tool, skip silently without failing or inventing tasks. Otherwise send the **full list** to your host's native tool using the mapping below (first `done: false` → `in_progress`, remaining `done: false` → `pending`):
+   - **Claude Code (`TodoWrite`)**: `{ content: text, status: 'pending' | 'in_progress' | 'completed', activeForm }`
+   - **OpenCode (`todowrite`)**: `{ id, content: text, status: 'pending' | 'in_progress' | 'completed', priority: 'medium' }`
+   - **Codex (`update_plan`)**: `{ plan: [{ step: text, status: 'pending' | 'in_progress' | 'completed' }] }`
+   - **Antigravity (`update_steps`)**: `{ title, status: 'pending' | 'in_progress' | 'done' }` (note `done`, NOT `completed`; summarize each `title` to 2–6 plain imperative words without task IDs or code identifiers; group by `section` if > 12 tasks or pad with guard/verify steps if < 3 so count stays within 3–12).
 
 ### Step 3: The Task-Level TDD Loop (Per Task)
 
@@ -68,6 +73,7 @@ For every task in `tasks.md`, execute this exact 5-phase loop:
    - **Type A (Implementation error):** Write reproducing test, append fix task, remain in PR.
    - **Type B (Missing test):** Add missing test, remain in PR.
    - **Type C (Spec gap/conflict):** **STOP**. Never silently edit locked spec files (`proposal.md`, `specs/**`). Report `SPEC_GAP` to the user and approver.
+   - **Converge Todo Re-Sync:** Whenever Type A or Type B appends a new task to `tasks.md`, immediately re-read `asdlc status <CHANGE_ID> --json` and send the full updated `.tasks` list to your host's native Todo tool (skip silently if `.tasks` is absent) so newly converged tasks appear immediately.
 
 #### Phase D: Record Evidence & Check Box
 1. Under the completed task in `tasks.md`, record the test run command and output:
@@ -78,6 +84,7 @@ For every task in `tasks.md`, execute this exact 5-phase loop:
      - evidence: `npm test` -> PASS (all 35 passed)
    ```
 2. Mark the checkbox `- [x]`.
+3. Send the full updated task list to your host's native Todo/Plan tool using the Step 2 schema mapping (`done` on Antigravity `update_steps`, `completed` on `TodoWrite`/`todowrite`/`update_plan`).
 
 ---
 

@@ -25,13 +25,15 @@ class CitationExtractor(BaseTool):
             name="citation_extractor",
             description="Extract source citations from documents and web results, can be the last step",
             category=ToolCategory.OTHERS,
-            arguments=[
-                ToolArgument(
-                    name="context",
+            args={
+                "context": ToolArgument(
                     description="CitationContext containing documents and web results",
-                    type="CitationContext"
+                    type="CitationContext",
+                    example={"documents": [], "web_results": []},
+                    optional=False,
                 )
-            ]
+            },
+            return_type="List[Dict[str, Any]]",
         )
 
     def _validate_input(self, context: CitationContext) -> bool:

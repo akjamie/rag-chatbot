@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from typing import Dict, Any, List, Optional, Type
 from dataclasses import dataclass
 try:
@@ -33,6 +34,7 @@ from handler.tools.tavily_web_search import TavilyWebSearch
 from handler.utils.llm_message_tracker import LLMMessageTracker, LLMInteraction
 from utils.logging_util import logger
 from handler.tools.base_tool import BaseTool, ToolDescription, ToolArgument
+from handler.trace import emit_trace, elapsed_ms
 
 
 @dataclass
@@ -98,7 +100,7 @@ class ReActAgent:
         self.conversation_helper = ConversationHistoryHelper(
             ConversationHistoryRepository(config.get_db_manager())
         )
-        self.llm_tracker = LLMMessageTracker()
+        self.llm_tracker = LLMMessageTracker(self.config)
         self._background_tasks: set[asyncio.Task] = set()
 
     def _convert_to_langchain_tools(self, base_tools: List[BaseTool]) -> List[Tool]:
@@ -107,19 +109,19 @@ class ReActAgent:
         self.tool_map = {}  # Keep reference to original tools
         
         for tool in base_tools:
-            if not tool.is_enabled:
+            if not tool.is_enabled():
                 continue
             
             desc = tool.description
             
-            # Use the tool's run method directly
-            tool_func = tool.run
+            # Use the tool's run method directly, wrapped with trace telemetry.
+            tool_func = self._traced_tool(tool.run, desc.name)
             
             langchain_tool = Tool(
                 name=desc.name,
                 description=desc.description,
                 func=tool_func,
-                args_schema=self._create_args_schema(desc.arguments),
+                args_schema=self._create_args_schema(desc.args),
                 return_direct=False
             )
             
@@ -128,13 +130,50 @@ class ReActAgent:
             
         return langchain_tools
 
-    def _create_args_schema(self, arguments: List[ToolArgument]) -> Type[BaseModel]:
-        """Create Pydantic model for tool arguments"""
+    @staticmethod
+    def _traced_tool(tool_func, tool_name: str):
+        """Wrap a tool callable so retriever start/end/error trace frames are emitted."""
+
+        def _wrapped(*args, **kwargs):
+            # LangChain may hand a validated arguments dict either positionally or
+            # as keyword arguments; BaseTool.run implementations accept **kwargs.
+            if len(args) == 1 and isinstance(args[0], dict) and not kwargs:
+                args, kwargs = (), dict(args[0])
+            start = time.perf_counter()
+            trace_input = kwargs if kwargs else {"args": list(args)}
+            emit_trace(node="retriever", phase="start", tool=tool_name, input=trace_input)
+            try:
+                result = tool_func(*args, **kwargs)
+            except Exception as exc:
+                emit_trace(
+                    node="retriever",
+                    phase="error",
+                    tool=tool_name,
+                    output={"error_type": type(exc).__name__, "error_message": str(exc)},
+                    duration_ms=elapsed_ms(start),
+                )
+                raise
+            emit_trace(
+                node="retriever",
+                phase="end",
+                tool=tool_name,
+                output=result,
+                duration_ms=elapsed_ms(start),
+            )
+            return result
+
+        return _wrapped
+
+    def _create_args_schema(self, args: Dict[str, ToolArgument]) -> Type[BaseModel]:
+        """Create a Pydantic schema from the canonical ``ToolDescription.args`` mapping."""
         fields = {}
-        for arg in arguments:
-            python_type = self._get_python_type(arg.type)
-            fields[arg.name] = (python_type, ...)  # ... means required field
-            
+        for arg_name, arg_spec in args.items():
+            python_type = self._get_python_type(arg_spec.type)
+            if arg_spec.optional:
+                fields[arg_name] = (Optional[python_type], None)
+            else:
+                fields[arg_name] = (python_type, ...)  # ... means required field
+
         return create_model('ToolArgs', **fields)
 
     def _get_python_type(self, type_str: str) -> Type:
