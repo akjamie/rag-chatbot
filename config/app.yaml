@@ -12,6 +12,7 @@ app:
 #      type: "ollama"
 #      model: "qwen2.5"
       type: "gemini"
+      # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
       model: "gemini-4-hydrogen"
 #      type: anthropic
 #      model: claude-3-sonnet-20240229
@@ -20,6 +21,7 @@ app:
 #      type: "qwen"
 #      model: "qwen2.5"
       type: "gemini"
+      # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
       model: "gemini-4-hydrogen"
 #      type: "ollama"
 #      model: "llama3.1"
@@ -68,6 +70,8 @@ app:
         default: markdown
         detect_from_query: true
         include_metadata: true
+    features:
+      debug_trace_enabled: false
     metrics:
       enabled: true
       store_in_db: true

@@ -248,6 +248,11 @@ class CommonConfig:
                 "citations_enabled": query_agent_config.get("features", {}).get("citations_enabled", True),
                 "async_critic": query_agent_config.get("features", {}).get("async_critic", True),
                 "critic_rewrite": query_agent_config.get("features", {}).get("critic_rewrite", False),
+                "debug_trace_enabled": (
+                    os.getenv("RAG_DEBUG_TRACE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+                    if os.getenv("RAG_DEBUG_TRACE_ENABLED") is not None
+                    else bool(query_agent_config.get("features", {}).get("debug_trace_enabled", False))
+                ),
             },
             "observability": {
                 "providers": self.config.get("app", {}).get("observability", {}).get("providers", ["none"]),
@@ -264,6 +269,9 @@ class CommonConfig:
 
         if key is None:
             return query_config
+
+        if key == "features.debug_trace_enabled":
+            return query_config["features"]["debug_trace_enabled"]
 
         # Handle nested key access
         keys = key.split(".")

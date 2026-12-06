@@ -44,7 +44,7 @@ def test_generic_query_handler_routes_and_greets_with_list_content():
     qh.semantic_router_prompt = "Route: {user_input}"
 
     route = qh._route_query("hi", "u1", "s1", "r1")
-    assert route == "greeting"
+    assert route == "GREETING"
 
     greeting_res = qh._handle_greeting("hi", "u1", "s1", "r1")
     assert greeting_res.answer == "Hello! How can I help?"
@@ -70,7 +70,6 @@ def test_handler_tools_handle_list_content_blocks():
     # QueryExpander (PR #24 initializes self.logger in QueryExpander.__init__)
     mock_llm.invoke.return_value = AIMessage(content=[{"type": "text", "text": "expanded query 1\nexpanded query 2"}])
     qe = QueryExpander(llm=mock_llm, config=mock_cfg)
-    qe.logger = MagicMock()
     expanded = qe.run("deploy")
     assert expanded == ["expanded query 1", "expanded query 2"]
 

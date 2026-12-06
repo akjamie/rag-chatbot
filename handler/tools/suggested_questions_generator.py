@@ -47,13 +47,19 @@ class SuggestedQuestionsGenerator(BaseTool):
             name="suggested_questions_generator",
             description="Generate relevant follow-up questions based on context",
             category=ToolCategory.OTHERS,
-            arguments=[
-                ToolArgument(
-                    name="context",
+            args={
+                "context": ToolArgument(
                     description="QuestionContext containing query, answer, and history",
-                    type="QuestionContext"
+                    type="QuestionContext",
+                    example={
+                        "original_query": "What is RAG?",
+                        "answer_content": "Retrieval augmented generation.",
+                        "sources": [],
+                    },
+                    optional=False,
                 )
-            ]
+            },
+            return_type="List[str]",
         )
 
     def _validate_input(self, context: QuestionContext) -> bool:

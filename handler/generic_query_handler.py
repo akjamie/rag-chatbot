@@ -1,4 +1,6 @@
 import os
+import re
+import time
 import traceback
 import json
 import asyncio
@@ -9,7 +11,15 @@ from pydantic import BaseModel
 from conversation.conversation_history_helper import ConversationHistoryHelper
 from conversation.repositories import ConversationHistoryRepository
 from handler.agent.react_agent import ReActAgent, QueryResponse
+from handler.trace import (
+    build_trace_frame,
+    emit_trace,
+    elapsed_ms,
+    reset_trace_context,
+    set_trace_context,
+)
 from observability.otel_tracer import RAGTracer
+from utils.id_util import get_id
 from utils.logging_util import logger
 from utils.llm_content import extract_text_content
 from utils.prompt_loader import load_txt_prompt
@@ -48,7 +58,7 @@ class QueryHandler:
         self.logger.info(f"Handling user query, request_id:{request_id}, user_input:{user_id}")
 
         # First, route the query
-        route = self._route_query(user_input, user_id, session_id, request_id)
+        route = self._normalize_route(self._route_query(user_input, user_id, session_id, request_id))
         self.logger.info(f"Query routed to {route}, request_id:{request_id}, user_input:{user_id}")
 
         # Process based on routing result, curretly we only support greeting and domain query, in the future we will support more types if any.
@@ -59,6 +69,60 @@ class QueryHandler:
         else:  # UNKNOWN
             return self._process_domain_query(user_input, user_id, session_id, request_id)
 
+    def _debug_trace_enabled(self) -> bool:
+        """Server-side fail-closed gate for trace emission."""
+        config = getattr(self, "config", None)
+        if config is None:
+            return False
+        try:
+            return bool(config.get_query_config("features.debug_trace_enabled", False))
+        except Exception:
+            return False
+
+    def _trace_model_name(self) -> Optional[str]:
+        llm = getattr(self, "llm", None)
+        for attr in ("model_name", "model"):
+            value = getattr(llm, attr, None)
+            if isinstance(value, str) and value:
+                return value
+        return None
+
+    @staticmethod
+    def _trace_output_summary(value: Any) -> Any:
+        if isinstance(value, dict):
+            return value
+        if hasattr(value, "to_dict"):
+            try:
+                return value.to_dict()
+            except Exception:
+                pass
+        return {"result": str(value)}
+
+    async def _run_with_trace(self, node: str, awaitable_factory: Callable[[], Awaitable[Any]], *, trace_input: Any):
+        """Await a coroutine while emitting start/end/error trace frames."""
+        model = self._trace_model_name() if node in ("router", "llm") else None
+        start = time.perf_counter()
+        emit_trace(node, "start", model=model, input=trace_input)
+        try:
+            result = await awaitable_factory()
+        except Exception as exc:
+            emit_trace(
+                node,
+                "error",
+                model=model,
+                output={"error_type": type(exc).__name__, "error_message": str(exc)},
+                duration_ms=elapsed_ms(start),
+            )
+            raise
+        emit_trace(
+            node,
+            "end",
+            model=model,
+            output=self._trace_output_summary(result),
+            duration_ms=elapsed_ms(start),
+        )
+        return result
+
     async def handle_async(
         self,
         user_input: str,
@@ -66,18 +130,50 @@ class QueryHandler:
         session_id: str,
         request_id: str,
         persist: bool = True,
+        trace_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        trace_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Async handler for FastAPI endpoints (offloads sync LLM/DB calls to threadpool)."""
         self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
         tracer = getattr(self, "tracer", None) or RAGTracer(providers=["none"])
-        with tracer.trace_span("route", {"user_id": user_id, "session_id": session_id or "", "request_id": request_id or ""}):
-            route = await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
-        if route == "GREETING":
-            return await asyncio.to_thread(self._process_greeting_query, user_input, user_id, session_id, request_id)
-        with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
-            return await self._process_domain_query_async(
-                user_input, user_id, session_id, request_id, persist=persist
+        trace_tokens = None
+        if trace_callback is not None:
+            trace_tokens = set_trace_context(
+                trace_callback, trace_id or request_id or get_id(), request_id
             )
+        try:
+            async def _route():
+                with tracer.trace_span(
+                    "route",
+                    {"user_id": user_id, "session_id": session_id or "", "request_id": request_id or ""},
+                ):
+                    return await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
+
+            raw_route = await self._run_with_trace(
+                "router", _route, trace_input={"user_input": user_input}
+            )
+            route = self._normalize_route(raw_route)
+            if route == "GREETING":
+                async def _greet():
+                    return await asyncio.to_thread(
+                        self._process_greeting_query, user_input, user_id, session_id, request_id
+                    )
+
+                return await self._run_with_trace(
+                    "llm", _greet, trace_input={"user_input": user_input, "route": route}
+                )
+            async def _domain():
+                with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
+                    return await self._process_domain_query_async(
+                        user_input, user_id, session_id, request_id, persist=persist
+                    )
+
+            return await self._run_with_trace(
+                "llm", _domain, trace_input={"user_input": user_input, "route": route}
+            )
+        finally:
+            if trace_tokens is not None:
+                reset_trace_context(trace_tokens)
 
     @staticmethod
     def _format_sse(event: str, data: Any) -> str:
@@ -115,10 +211,32 @@ class QueryHandler:
         session_id: str,
         request_id: str,
         is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
+        debug: bool = False,
     ):
         """Typed SSE event stream (Phase-0 simulated token chunks) with real task cancellation."""
         persisted = False
         task = None
+        stream_start = time.perf_counter()
+        trace_active = bool(debug) and self._debug_trace_enabled()
+        trace_id = request_id or get_id()
+        trace_queue: Optional[asyncio.Queue] = asyncio.Queue() if trace_active else None
+        trace_callback = None
+        if trace_queue is not None:
+            loop = asyncio.get_running_loop()
+
+            def trace_callback(frame: Dict[str, Any]) -> None:
+                try:
+                    loop.call_soon_threadsafe(trace_queue.put_nowait, frame)
+                except RuntimeError:
+                    pass
+
+        def drain_trace_frames():
+            frames = []
+            if trace_queue is not None:
+                while not trace_queue.empty():
+                    frames.append(trace_queue.get_nowait())
+            return frames
+
         tracer = RAGTracer.from_config(getattr(self, "config", None))
         try:
             with tracer.trace_span("stream", {"request_id": request_id or "", "session_id": session_id or ""}) as stream_span:
@@ -129,15 +247,17 @@ class QueryHandler:
                     return
 
                 yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
-                task = asyncio.create_task(
-                    self.handle_async(
-                        user_input=user_input,
-                        user_id=user_id,
-                        session_id=session_id,
-                        request_id=request_id,
-                        persist=False,
-                    )
-                )
+                handle_kwargs: Dict[str, Any] = {
+                    "user_input": user_input,
+                    "user_id": user_id,
+                    "session_id": session_id,
+                    "request_id": request_id,
+                    "persist": False,
+                }
+                if trace_callback is not None:
+                    handle_kwargs["trace_callback"] = trace_callback
+                    handle_kwargs["trace_id"] = trace_id
+                task = asyncio.create_task(self.handle_async(**handle_kwargs))
 
                 while not task.done():
                     if is_disconnected and await is_disconnected():
@@ -150,10 +270,17 @@ class QueryHandler:
                         self.logger.info(f"Cancelled in-flight task on client disconnect, request_id:{request_id}")
                         return
                     done, _ = await asyncio.wait({task}, timeout=0.05)
+                    for frame in drain_trace_frames():
+                        yield self._format_sse("trace", frame)
                     if done:
                         break
 
                 result = await task
+                # Drain any thread-safe enqueues scheduled from worker threads across event-loop ticks.
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                    for frame in drain_trace_frames():
+                        yield self._format_sse("trace", frame)
                 result_dict = result.to_dict() if hasattr(result, "to_dict") else result
                 answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
                 citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
@@ -205,6 +332,20 @@ class QueryHandler:
             if task and not task.done():
                 task.cancel()
             self.logger.error(f"Error in streaming query processing: {str(e)}\n{traceback.format_exc()}")
+            if trace_active:
+                for frame in drain_trace_frames():
+                    yield self._format_sse("trace", frame)
+                yield self._format_sse(
+                    "trace",
+                    build_trace_frame(
+                        "error",
+                        "error",
+                        output={"error_type": type(e).__name__, "error_message": str(e)},
+                        duration_ms=elapsed_ms(stream_start),
+                        trace_id=trace_id,
+                        request_id=request_id,
+                    ),
+                )
             yield self._format_sse(
                 "error",
                 {
@@ -301,6 +442,16 @@ class QueryHandler:
             )
             raise
 
+    @staticmethod
+    def _normalize_route(raw_route: Any) -> str:
+        """Normalize semantic-router output (case, whitespace, markdown decoration)."""
+        text = str(raw_route or "").strip().upper()
+        stripped = text.lstrip("*`_-#> \t\r\n")
+        match = re.match(r"^[A-Z_]+", stripped)
+        if not match:
+            return "DOMAIN_QUERY"
+        return match.group(0)
+
     def _route_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> str:
         """Route the query to appropriate handler based on semantic content"""
         self.logger.info(f"Routing query, user_input:{user_input}, request_id:{request_id}")
@@ -310,7 +461,7 @@ class QueryHandler:
         )
 
         route = extract_text_content(router_response).strip()
-        return route
+        return self._normalize_route(route)
 
     def _process_query(self, user_input: str, user_id: str, session_id: str, request_id: str, original_query: str) -> Dict[str, Any]:
         try:
