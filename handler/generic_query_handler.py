@@ -97,11 +97,11 @@ class QueryHandler:
                 pass
         return {"result": str(value)}
 
-    async def _run_with_trace(self, node: str, awaitable_factory: Callable[[], Awaitable[Any]], *, input: Any):
+    async def _run_with_trace(self, node: str, awaitable_factory: Callable[[], Awaitable[Any]], *, trace_input: Any):
         """Await a coroutine while emitting start/end/error trace frames."""
         model = self._trace_model_name() if node in ("router", "llm") else None
         start = time.perf_counter()
-        emit_trace(node, "start", model=model, input=input)
+        emit_trace(node, "start", model=model, input=trace_input)
         try:
             result = await awaitable_factory()
         except Exception as exc:
@@ -149,7 +149,7 @@ class QueryHandler:
                     return await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
 
             raw_route = await self._run_with_trace(
-                "router", _route, input={"user_input": user_input}
+                "router", _route, trace_input={"user_input": user_input}
             )
             route = self._normalize_route(raw_route)
             if route == "GREETING":
@@ -159,7 +159,7 @@ class QueryHandler:
                     )
 
                 return await self._run_with_trace(
-                    "llm", _greet, input={"user_input": user_input, "route": route}
+                    "llm", _greet, trace_input={"user_input": user_input, "route": route}
                 )
             async def _domain():
                 with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
@@ -168,7 +168,7 @@ class QueryHandler:
                     )
 
             return await self._run_with_trace(
-                "llm", _domain, input={"user_input": user_input, "route": route}
+                "llm", _domain, trace_input={"user_input": user_input, "route": route}
             )
         finally:
             if trace_tokens is not None:
@@ -275,10 +275,11 @@ class QueryHandler:
                         break
 
                 result = await task
-                # Let thread-safe enqueues scheduled from worker threads flush.
-                await asyncio.sleep(0)
-                for frame in drain_trace_frames():
-                    yield self._format_sse("trace", frame)
+                # Drain any thread-safe enqueues scheduled from worker threads across event-loop ticks.
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                    for frame in drain_trace_frames():
+                        yield self._format_sse("trace", frame)
                 result_dict = result.to_dict() if hasattr(result, "to_dict") else result
                 answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
                 citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []

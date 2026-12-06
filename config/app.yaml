@@ -69,7 +69,7 @@ app:
         detect_from_query: true
         include_metadata: true
     features:
-      debug_trace_enabled: true
+      debug_trace_enabled: false
     metrics:
       enabled: true
       store_in_db: true

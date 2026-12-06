@@ -383,6 +383,21 @@ def test_stream_route_forwards_debug_flag():
     assert resp.status_code == 200
     assert captured.get("debug") is True
 
+    captured.clear()
+    with patch("api.chat_routes.base_config") as mock_cfg, \
+         patch("api.chat_routes.QueryHandler") as MockHandler:
+        mock_cfg.get_model.return_value = Mock()
+        mock_cfg.get_vector_store.return_value = Mock()
+        MockHandler.return_value.handle_stream = fake_stream
+        resp_default = client.post(
+            "/stream",
+            json={"user_input": "hello"},
+            headers={"X-User-Id": "u1"},
+        )
+
+    assert resp_default.status_code == 200
+    assert captured.get("debug") is False
+
 
 def test_debug_stream_emits_error_trace_before_sanitized_error(debug_config):
     """AC6: streaming exceptions emit an error trace frame before the sanitized error event."""
@@ -418,5 +433,21 @@ def test_debug_stream_emits_error_trace_before_sanitized_error(debug_config):
     # User-facing error payload stays sanitized and never leaks the exception text.
     assert "sk-secret-999" not in json.dumps(events)
     assert event_names[-1] == "done"
+
+
+def test_debug_trace_enabled_fail_closed_and_env_override(monkeypatch):
+    """AC5: features.debug_trace_enabled defaults to False (fail-closed) and honors RAG_DEBUG_TRACE_ENABLED."""
+    from config.common_settings import CommonConfig
+
+    monkeypatch.delenv("RAG_DEBUG_TRACE_ENABLED", raising=False)
+    cfg = CommonConfig()
+    cfg.get_query_config.cache_clear()
+    assert cfg.get_query_config(None)["features"]["debug_trace_enabled"] is False
+    assert cfg.get_query_config("features.debug_trace_enabled", False) is False
+
+    monkeypatch.setenv("RAG_DEBUG_TRACE_ENABLED", "true")
+    cfg.get_query_config.cache_clear()
+    assert cfg.get_query_config(None)["features"]["debug_trace_enabled"] is True
+    assert cfg.get_query_config("features.debug_trace_enabled", False) is True
 
 

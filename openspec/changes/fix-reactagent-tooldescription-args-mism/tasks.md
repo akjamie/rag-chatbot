@@ -38,4 +38,4 @@
   - verify: `pytest tests/handler/test_reactagent_and_debug_trace.py::test_debug_stream_emits_error_trace_before_sanitized_error` -> RED
 - [x] 3.6 [IMPL] Implement minimal code to satisfy AC6 (`tests/handler/test_reactagent_and_debug_trace.py`)
   - evidence: `pytest tests/handler/test_reactagent_and_debug_trace.py::test_debug_stream_emits_error_trace_before_sanitized_error` -> PASS
-  - regression: `pytest tests -q` -> PASS (69 passed)
+  - regression: `.\venv\Scripts\python.exe -m pytest tests -v --tb=short` -> `70 passed, 6 warnings in 8.85s`
