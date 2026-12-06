@@ -1,9 +1,9 @@
 # Clarifications: fix-reactagent-tooldescription-args-mism
 
 ## Settled decisions
-1. **Debug Trace Transport & Mode Control**: Option A — `/chat/stream` accepts an optional `debug: bool = False` flag in the request body (`ChatRequest`). The backend only emits structured `event: trace` SSE frames (containing node/step name, phase, LLM model, tool name, sanitized input/output summaries, and `duration_ms`) when `debug=True`.
+1. **Debug Trace Transport & Mode Control**: Option A — `QueryRequest` in `api/chat_routes.py` accepts an optional `debug: bool = False` flag. `stream_query` passes `debug=request.debug` to `QueryHandler.handle_stream(..., debug=request.debug)`. The backend only emits structured `event: trace` (`schema_version: "trace.v1"`) SSE frames when `debug=True` AND server config allows debug tracing (`debug_trace_enabled`, default `true` in local/dev).
 2. **Debug Trace Persistence**: Option A — Live-turn / session-memory only on the client for this change; no database schema migration to `conversation_history`.
-3. **Debug Trace Error & Panel Behavior**: Option A — Backend emits a terminal `trace` error node (with `node`, `error_type`, `request_id`, `duration_ms`) before the sanitized `event: error` frame when `debug=True`, enabling the UI to auto-expand the trace panel on failure while keeping `event: error` user-facing text sanitized.
+3. **Debug Trace Error & Panel Behavior**: Option A — On exception when debug tracing is active, the backend emits a terminal `event: trace` frame conforming to the exact `trace.v1` schema (`node: "error"`, `phase: "error"`, `model: null`, `tool: null`, `input: {}`, `output: {"error_type": ..., "error_message": <redacted>}`, `duration_ms`, `trace_id`, `request_id`) before emitting the sanitized `event: error` frame.
 
 ## Open questions
 None.

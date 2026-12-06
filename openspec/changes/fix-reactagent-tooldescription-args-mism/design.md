@@ -2,69 +2,75 @@
 
 ## Architecture & Component Interaction
 
+`QueryHandler.handle_stream` executes `handle_async` inside an `asyncio.create_task` and polls `asyncio.wait({task}, timeout=0.05)`. To emit real-time per-node `event: trace` frames without blocking until `handle_async` completes, `handle_stream` creates an `asyncio.Queue` when `debug_active` is `True` and passes a thread-safe `trace_callback` (`loop.call_soon_threadsafe(queue.put_nowait, frame)`) into `handle_async`. On every polling tick (and once after `task` finishes), `handle_stream` drains `queue` and `yield`s `self._format_sse("trace", frame)`.
+
 ```mermaid
 sequenceDiagram
     participant UI as rag-chatbot-ui
-    participant API as FastAPI /chat/stream
-    participant QH as QueryHandler
-    participant Agent as ReActAgent / LangGraphRAGAgent
-    participant Tools as BaseTool Subclasses
+    participant Route as api/chat_routes.py (stream_query)
+    participant Stream as QueryHandler.handle_stream
+    participant Queue as asyncio.Queue (trace_queue)
+    participant Async as QueryHandler.handle_async
+    participant Agent as ReActAgent / BaseTool
 
-    UI->>API: POST /chat/stream { user_input, debug }
-    API->>QH: handle_stream(..., debug=debug)
-    QH-->>UI: event: status (routing)
-    alt debug == true
-        QH-->>UI: event: trace (node=router, phase=start)
-    end
-    QH->>QH: _route_query() normalized -> GREETING | DOMAIN
-    alt debug == true
-        QH-->>UI: event: trace (node=router, phase=end, model, output, duration_ms)
+    UI->>Route: POST /chat/stream { QueryRequest: user_input, debug }
+    Route->>Stream: handle_stream(..., debug=request.debug)
+    Stream-->>UI: event: status (routing)
+    Stream->>Async: create_task(handle_async(..., trace_callback))
+    Async->>Queue: trace(node=router, phase=start)
+    Async->>Async: _route_query() + _normalize_route()
+    Async->>Queue: trace(node=router, phase=end, model, output, duration_ms)
+    loop Every 50ms while task running
+        Stream->>Queue: drain()
+        Queue-->>Stream: trace frames
+        Stream-->>UI: event: trace (trace.v1)
     end
     alt route == GREETING
-        QH->>QH: _process_greeting_query()
-        QH-->>UI: event: token / final / done
+        Async->>Async: _process_greeting_query()
+        Async->>Queue: trace(node=llm, phase=start|end, model, duration_ms)
     else route == DOMAIN
-        QH-->>UI: event: status (retrieving)
-        QH->>Agent: init tools via desc.args (Dict[str, ToolArgument])
-        Agent->>Tools: run(...)
-        alt debug == true
-            QH-->>UI: event: trace (node=tool/llm, phase=start|end|error, input, output, duration_ms)
-        end
-        QH-->>UI: event: token / final / (error) / done
+        Async->>Agent: init tools via desc.args (Dict[str, ToolArgument])
+        Agent->>Queue: trace(node=retriever, phase=start|end, tool, input, output, duration_ms)
+        Async->>Queue: trace(node=llm, phase=start|end, model, duration_ms)
     end
+    Stream-->>UI: event: token / final / (trace error + event: error) / done
 ```
 
 ## Interface Contracts & Schemas
 
 ### 1. Canonical `ToolDescription` & `ReActAgent` Schema Conversion
-- `ToolDescription` (`handler/tools/base_tool.py`):
-  - `args: Dict[str, ToolArgument]`
-  - `return_type: str`
+- `ToolDescription` (`handler/tools/base_tool.py`): `args: Dict[str, ToolArgument]`, `return_type: str`.
 - `ReActAgent._create_args_schema(self, args: Dict[str, ToolArgument]) -> Type[BaseModel]`:
   - Iterates `args.items()` (`arg_name, arg_spec`).
   - Maps `arg_spec.type` to Python types (`str`, `int`, `float`, `bool`, `list`, `dict`, `QuestionContext`, `CitationContext`).
   - Uses `(Optional[python_type], None)` when `arg_spec.optional` is `True`, else `(python_type, ...)`.
-- `citation_extractor.py` & `suggested_questions_generator.py`:
+- `handler/tools/citation_extractor.py` & `handler/tools/suggested_questions_generator.py`:
   - Migrate from `arguments=[ToolArgument(name="context", ...)]` to `args={"context": ToolArgument(description=..., type=..., example=...)}` and `return_type=...`.
 
-### 2. Greeting Routing Normalization
-- `QueryHandler._route_query(...)` normalizes the extracted LLM route string (`.strip().upper()`, matching `"GREETING"` prefix/token) and handles common conversational greetings without falling through to retrieval.
+### 2. Greeting Normalization Rule (`_normalize_route`)
+- `_normalize_route(raw_route: str) -> str`:
+  1. Strip leading/trailing whitespace and uppercase (`text = (raw_route or "").strip().upper()`).
+  2. Strip leading markdown/punctuation characters (`*`, `` ` ``, `_`, `-`, `#`, `>`, whitespace).
+  3. Match the leading alphabetic/underscore token via `re.match(r"^[A-Z_]+", stripped)`.
+  4. Return `"GREETING"` if the leading token is `"GREETING"` (handling `"greeting"`, `"  Greeting  "`, `"**GREETING**"`, ``"`GREETING`"``, `"GREETING."`, `"GREETING\n"`, `"GREETING: yes"`), otherwise return the normalized token or `"DOMAIN_QUERY"`.
 
-### 3. `/chat/stream` Request & SSE `event: trace` Contract
-- Request (`ChatRequest` in `app.py`):
+### 3. `/chat/stream` Request & Shared `trace.v1` Wire Contract
+- Request (`QueryRequest` in `api/chat_routes.py`):
   ```json
   {
     "user_input": "string",
     "debug": false
   }
   ```
-- SSE `event: trace` payload (emitted **only** when `debug=true`):
+- `trace_id`: per-turn identifier (`request_id` if supplied, else `get_id()`), identical across all `event: trace` frames in the same `/chat/stream` turn.
+- Shared `event: trace` schema (`schema_version: "trace.v1"`, emitted **only** when `request.debug is True` and server gating allows it):
   ```json
   {
+    "schema_version": "trace.v1",
     "trace_id": "string",
-    "node": "router | retriever | reranker | llm | response_critic | error",
+    "node": "router | retriever | llm | error",
     "phase": "start | end | error",
-    "model": "gemini-4-hydrogen | null",
+    "model": "<model_id> | null",
     "tool": "document_retriever | null",
     "input": {},
     "output": {},
@@ -72,8 +78,12 @@ sequenceDiagram
     "request_id": "string | null"
   }
   ```
-- Standard `event: status`, `event: token`, `event: final`, `event: error`, and `event: done` frames remain unchanged. Error payloads in `event: error` remain sanitized.
+- Field rules:
+  - `node="router"` / `node="llm"`: `model` is populated (e.g., configured `chatllm` model ID), `tool` is `null`.
+  - `node="retriever"`: `tool` is populated (e.g., `"document_retriever"`), `model` is `null`.
+  - `node="error"`, `phase="error"`: all `trace.v1` fields are present (`model: null`, `tool: null`, `input: {}`, `output: {"error_type": "<ExceptionClass>", "error_message": "<redacted>"}`, `duration_ms`).
+- Existing `status`, `token`, `final`, `error`, and `done` SSE frames remain backward-compatible; `event: error` remains sanitized.
 
 ## Security & Operational NFRs
-- `event: trace` frames are suppressed when `debug` is `false` or omitted, preventing internal prompt/tool payload exposure in Standard Mode.
-- Trace `input`/`output` summaries truncate oversized document text (e.g., max 500 chars per preview) to avoid bloating SSE frames.
+- **Server-side Debug Gating**: `debug` trace emission is gated by server config (`features.debug_trace_enabled`, defaulting to `true` in local/dev `app.yaml` and overridable to `false` in production) so untrusted callers cannot force trace emission when disabled server-side.
+- **Redaction & Bounded Payloads**: A trace sanitizer redacts secret keys (`authorization`, `api_key`, `token`, `password`, `secret`), Bearer tokens, and email/phone PII patterns before truncating string values to 500 characters.
