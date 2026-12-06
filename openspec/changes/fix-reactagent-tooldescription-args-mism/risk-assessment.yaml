@@ -1,31 +1,31 @@
 # ASdlc Latest Risk Assessment Snapshot
-# Generated at: 2026-12-06T04:41:47.758Z
-# Change: fix-reactagent-tooldescription-args-mism (seq: 2)
+# Generated at: 2026-12-06T06:07:36.757Z
+# Change: fix-reactagent-tooldescription-args-mism (seq: 3)
 
 schema_version: 1
 change_id: fix-reactagent-tooldescription-args-mism
-seq: 2
-prev_hash: 2aea2b6ce1129cc821b1dcdf5fbbd7003b2e92c262a7ff05da4acada0097378d
-timestamp: 2026-12-06T04:41:47.758Z
+seq: 3
+prev_hash: 44fe045696390cb518a8e130071cdcf4a844a39821780fd4311dcb27d7a01481
+timestamp: 2026-12-06T06:07:36.757Z
 actor:
   type: system
   id: asdlc
-stage: spec
+stage: impl
 role: primary
 compared_to: null
 status: ready
-verdict: ok
+verdict: escalated
 defaulted_cause: null
 change_type: fix
 source:
-  base_sha: HEAD
-  head_sha: null
+  base_sha: origin/main
+  head_sha: HEAD
   harness_rules_version: 2026.10.0
   engine_version: 1.9.0
   task_ref: null
   models: []
 risk:
-  level: L2
+  level: L3
   confidence: high
 vectors:
   v1_intent:
@@ -37,22 +37,41 @@ vectors:
     mandatory_human_review: false
     no_signal: false
   v2_security:
-    level: L1
+    level: L3
     confidence: high
-    evidence: []
+    evidence:
+      - id: V2_HARD_GOV_PLANE
+        kind: rule_hit
+        rule_id: HARD_GOV_PLANE
+        signal: hard
+        summary: Modifies core Agent governance constitution or agent instructions
+          (AGENTS.md, .github/prompts/asdlc-apply.prompt.md,
+          .github/prompts/asdlc-approve.prompt.md)
+        source: AGENTS.md
     unresolved: []
-    mandatory_human_review: false
-    no_signal: true
+    mandatory_human_review: true
+    no_signal: false
   v3_topology:
     level: L2
     confidence: high
     evidence:
-      - id: V3_GRAPHIFY_GOD_NODE
-        kind: topology_centrality
+      - id: V3_HARD_API_CONTRACT
+        kind: rule_hit
+        rule_id: HARD_API_CONTRACT
         signal: hard
-        summary: "Touches Graphify AST architectural hub: handler/tools/base_tool.py (69
-          inbound refs)"
-        source: handler/tools/base_tool.py
+        summary: Modifies public API contracts, controllers, routers, or schemas (Spring
+          Boot, FastAPI, NestJS, Go, Proto, OpenAPI) (api/chat_routes.py)
+        source: api/chat_routes.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in api/chat_routes.py
+        source: api/chat_routes.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in api/chat_routes.py
+        source: api/chat_routes.py
     unresolved: []
     mandatory_human_review: false
     no_signal: false
@@ -63,11 +82,14 @@ governance:
   auto_approval: disabled
   mode: auto
 reason_codes:
+  - ESCALATED_IN_IMPL
   - HARD_RULE_HIT
+  - SECURITY_BOUNDARY_POSSIBLE
 observations: []
 transition:
   from_level: L2
-  to_level: L2
-  direction: same
-  triggers: []
-hash: 44fe045696390cb518a8e130071cdcf4a844a39821780fd4311dcb27d7a01481
+  to_level: L3
+  direction: up
+  triggers:
+    - Level escalated from L2 to L3
+hash: c331edb2a506bf8d01951758705832081193cf94bda56162d33a80bc2ca6791f

@@ -17,6 +17,7 @@ base_config = CommonConfig()
 
 class QueryRequest(BaseModel):
     user_input: str
+    debug: bool = False
 
 
 class QueryResponse(BaseModel):
@@ -101,6 +102,7 @@ async def stream_query(
                 session_id=x_session_id,
                 request_id=x_request_id,
                 is_disconnected=raw_request.is_disconnected,
+                debug=request.debug,
             ),
             media_type='text/event-stream',
             headers={
