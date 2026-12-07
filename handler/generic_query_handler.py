@@ -512,16 +512,16 @@ class QueryHandler:
 
         normalized_route = self._normalize_route(extract_text_content(router_response).strip())
         if shadow_pred is not None:
-            self.logger.info(
-                {
-                    "event": "laya_shadow_eval",
-                    "request_id": request_id,
-                    "laya_choice": shadow_pred.choice,
-                    "laya_conf": round(shadow_pred.confidence, 4),
-                    "llm_route": normalized_route,
-                    "agree": shadow_pred.choice == normalized_route,
-                }
-            )
+            payload = {
+                "event": "laya_shadow_eval",
+                "request_id": request_id,
+                "laya_choice": shadow_pred.choice,
+                "laya_conf": round(shadow_pred.confidence, 4) if shadow_pred.confidence is not None else None,
+                "skipped_reason": shadow_pred.skipped_reason,
+                "llm_route": normalized_route,
+                "agree": (shadow_pred.choice == normalized_route) if shadow_pred.choice is not None else None,
+            }
+            self.logger.info(json.dumps(payload, ensure_ascii=False))
         if router_meta is not None:
             router_meta["model"] = self._trace_model_name()
         return normalized_route

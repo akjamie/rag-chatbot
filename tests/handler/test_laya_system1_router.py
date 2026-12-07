@@ -11,7 +11,7 @@ import pytest
 
 
 def test_laya_router_real_sdk_contract():
-    """A1: Verify real laya.Router.__init__ and .load accept the exact kwargs used by LayaSystem1Router."""
+    """A1/M-3: Verify real laya.Router.__init__, .load, and .predict accept the exact kwargs used."""
     from laya import Router
 
     init_params = inspect.signature(Router.__init__).parameters
@@ -20,6 +20,9 @@ def test_laya_router_real_sdk_contract():
 
     load_params = inspect.signature(Router.load).parameters
     assert "name" in load_params
+
+    predict_params = inspect.signature(Router.predict).parameters
+    assert "model" in predict_params
 
 
 def test_laya_threshold_boundaries_preguard_and_schema_errors():
@@ -35,7 +38,21 @@ def test_laya_threshold_boundaries_preguard_and_schema_errors():
         router_instance=mock_laya,
     )
 
-    # Boundary checks
+    # 1) High-confidence GREETING hits System 1 and explicitly pins model="multilingual"
+    mock_laya.predict.return_value = {"answers": {"route": {"choice": "GREETING", "confidence": 0.99}}}
+    res = router.classify("hi")
+    assert res.confidence == 0.99
+    assert mock_laya.predict.call_args.kwargs.get("model") == "multilingual"
+
+    # Not-ready router never loads on the request path (M-2)
+    cold_router = LayaSystem1Router(mode="shadow", preload=False)
+    with patch.object(cold_router, "warmup_background") as mock_warm:
+        act, sh = cold_router.classify_with_shadow("hi")
+        assert act is None
+        assert sh is not None and sh.skipped_reason == "not_ready"
+        assert cold_router.get_metrics()["not_ready_skips"] == 1
+        mock_warm.assert_called_once()
+
     mock_laya.predict.return_value = {"answers": {"route": {"choice": "GREETING", "confidence": 0.939}}}
     assert router.classify("hi") is None
 
@@ -149,23 +166,26 @@ def test_query_handler_shadow_disagreement_sync_and_concurrent_trace():
     qh.config = MagicMock()
     qh.config.get_query_config.return_value = True
 
-    # Shadow disagreement logging
+    # Shadow disagreement logging (JSON)
+    import json
+
     mock_sdk = MagicMock()
     mock_sdk.predict.return_value = {"answers": {"route": {"choice": "GREETING", "confidence": 0.99}}}
     qh.laya_router = LayaSystem1Router(mode="shadow", greeting_threshold=0.94, router_instance=mock_sdk)
     route = qh._route_query("hello world in python", "u1", "s1", "r-shadow")
     assert route == "DOMAIN_QUERY"
-    shadow_logs = [
-        call.args[0]
-        for call in qh.logger.info.call_args_list
-        if isinstance(call.args[0], dict) and call.args[0].get("event") == "laya_shadow_eval"
-    ]
+    shadow_logs = []
+    for call in qh.logger.info.call_args_list:
+        arg = call.args[0]
+        if isinstance(arg, str) and '"laya_shadow_eval"' in arg:
+            shadow_logs.append(json.loads(arg))
     assert len(shadow_logs) == 1
     assert shadow_logs[0] == {
         "event": "laya_shadow_eval",
         "request_id": "r-shadow",
         "laya_choice": "GREETING",
         "laya_conf": 0.99,
+        "skipped_reason": None,
         "llm_route": "DOMAIN_QUERY",
         "agree": False,
     }

@@ -143,6 +143,13 @@ app.include_router(chat_history_router, prefix="/chat")
 app.include_router(chat_router, prefix="/chat")
 
 
+@app.get("/health")
+def health():
+    from utils.laya_router import get_all_router_metrics
+
+    return {"status": "ok", "router": get_all_router_metrics()}
+
+
 if __name__ == "__main__":
     # set_debug(True)
     import uvicorn

@@ -81,6 +81,8 @@ def main() -> None:
     print("BGE-M3:", _metrics(bge_preds))
 
     # 3. Laya System 1 threshold sweep (with deterministic pre-guards)
+    target_precision = 0.995
+    laya_94_metrics = None
     for thresh in (0.90, 0.92, 0.94, 0.95):
         router = LayaSystem1Router(greeting_threshold=thresh, mode="active")
         router.ensure_ready()
@@ -89,7 +91,15 @@ def main() -> None:
             t0 = time.perf_counter()
             res = router.classify(row["text"])
             laya_preds.append((row["label"], res is not None, (time.perf_counter() - t0) * 1000))
-        print(f"LAYA@{thresh:.2f}:", _metrics(laya_preds), "metrics=", router.get_metrics())
+        m = _metrics(laya_preds)
+        if thresh == 0.94:
+            laya_94_metrics = m
+        print(f"LAYA@{thresh:.2f}:", m, "metrics=", router.get_metrics())
+
+    if "--gate" in __import__("sys").argv and laya_94_metrics and laya_94_metrics["precision"] < target_precision:
+        raise SystemExit(
+            f"Precision gate failed: {laya_94_metrics['precision']} < {target_precision}"
+        )
 
 
 if __name__ == "__main__":

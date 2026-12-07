@@ -31,7 +31,7 @@ app:
       type: "qdrant"
       # type: "redis"
       # type: "pgvector"
-      collection_name: "rag_docs"
+      collection_name: "rag_docs_bge_m3"
       cache_collection_name: "response_cache"
     graph_store:
       enabled: true

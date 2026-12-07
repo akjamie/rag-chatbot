@@ -1,13 +1,0 @@
-schema: agentic-repo-change
-created: 2026-12-03
-requirement: "Phase 4: LightRAG dual-level retrieval pilot and multi-hop golden-set benchmark proving GraphRAG beats vector-only"
-grillMode: "none"
-changeType: "change"workflowMode: "spec-first"
-governanceMode: "spec-first"level: "L3"
-levelReason: "Touches Graphify AST architectural hub: config/common_settings.py (87 inbound refs)"
-targetBranch: "main"
-lastPrType: "spec"
-prUrl: "https://github.com/akjamie/rag-chatbot/pull/20"
-specSha: f123dc6d409fd22282831f2f44b6259ed565f8ce
-status: ready_for_impl
-escalatedInImpl: "true"

@@ -36,12 +36,13 @@ class LayaRouteResult:
 
 @dataclass(frozen=True)
 class LayaShadowPrediction:
-    choice: str
-    confidence: float
+    choice: Optional[str]
+    confidence: Optional[float]
+    skipped_reason: Optional[str] = None
 
 
 class LayaSystem1Router:
-    """In-process Laya System 1 pre-filter with asymmetric greeting-only gating, circuit breaker, and shadow mode."""
+    """In-process Laya System 1 pre-filter with non-blocking warmup, asymmetric gating, breaker, and shadow mode."""
 
     def __init__(
         self,
@@ -54,6 +55,8 @@ class LayaSystem1Router:
         cooldown_seconds: float = 60.0,
         max_concurrent_predict: int = 4,
         predict_budget_ms: float = 250.0,
+        warmup_backoff_initial_s: float = 5.0,
+        warmup_backoff_max_s: float = 300.0,
         router_instance: Optional[Any] = None,
     ):
         normalized_mode = (mode or "shadow").strip().lower()
@@ -68,14 +71,19 @@ class LayaSystem1Router:
         self.max_consecutive_failures = int(max_consecutive_failures)
         self.cooldown_seconds = float(cooldown_seconds)
         self.predict_budget_ms = float(predict_budget_ms)
+        self.warmup_backoff_initial_s = float(warmup_backoff_initial_s)
+        self.warmup_backoff_max_s = float(warmup_backoff_max_s)
+
         self._router = router_instance
         self._ready = router_instance is not None
         self._warming = False
 
         # Separate load lock from metrics lock so cold-start loading never blocks metrics or fast escalations.
         self._load_lock = threading.Lock()
+        self._warm_state_lock = threading.Lock()
         self._metrics_lock = threading.Lock()
         self._predict_sem = threading.Semaphore(max(1, int(max_concurrent_predict)))
+        self._stop_warmup = threading.Event()
 
         self._consecutive_failures = 0
         self._circuit_open_until = 0.0
@@ -83,8 +91,10 @@ class LayaSystem1Router:
             "calls": 0,
             "greeting_hits": 0,
             "escalations": 0,
+            "not_ready_skips": 0,
             "preguard_skips": 0,
             "shadow_predictions": 0,
+            "load_errors": 0,
             "errors": 0,
             "circuit_open_skips": 0,
             "concurrency_skips": 0,
@@ -119,18 +129,31 @@ class LayaSystem1Router:
         return self._router
 
     def warmup_background(self) -> None:
-        """Start non-blocking background warmup thread (idempotent)."""
-        if self._ready or self._warming:
-            return
-        self._warming = True
+        """Start idempotent background warmup with exponential backoff (never blocks request threads)."""
+        with self._warm_state_lock:
+            if self._ready or self._warming:
+                return
+            self._warming = True
 
         def _bg():
+            delay = self.warmup_backoff_initial_s
             try:
-                self.ensure_ready()
-            except Exception as exc:
-                logger.warning(f"Laya System 1 background warmup failed ({exc}); will retry on demand")
+                while not self._ready and not self._stop_warmup.is_set():
+                    try:
+                        self.ensure_ready()
+                        return
+                    except Exception as exc:
+                        with self._metrics_lock:
+                            self._metrics["load_errors"] += 1
+                        logger.warning(
+                            f"Laya System 1 background warmup failed ({exc}); retrying in {delay:.1f}s"
+                        )
+                        if self._stop_warmup.wait(delay):
+                            return
+                        delay = min(self.warmup_backoff_max_s, delay * 2.0)
             finally:
-                self._warming = False
+                with self._warm_state_lock:
+                    self._warming = False
 
         threading.Thread(target=_bg, name="laya-warmup", daemon=True).start()
 
@@ -147,10 +170,11 @@ class LayaSystem1Router:
         with self._metrics_lock:
             snap = dict(self._metrics)
             snap["ready"] = self._ready
+            snap["warming"] = self._warming
             snap["circuit_open"] = time.monotonic() < self._circuit_open_until
             return snap
 
-    def _record_error(self, exc: Any) -> None:
+    def _record_predict_error(self, exc: Any) -> None:
         with self._metrics_lock:
             self._metrics["errors"] += 1
             self._consecutive_failures += 1
@@ -161,38 +185,47 @@ class LayaSystem1Router:
                     f"after {self._consecutive_failures} consecutive errors: {exc}"
                 )
             else:
-                logger.warning(f"Laya System 1 unavailable ({exc}); falling back to System 2")
+                logger.warning(f"Laya System 1 predict failed ({exc}); falling back to System 2")
+
+    def _shadow_skip(self, reason: str) -> Tuple[None, Optional[LayaShadowPrediction]]:
+        if self.mode == "shadow":
+            return None, LayaShadowPrediction(choice=None, confidence=None, skipped_reason=reason)
+        return None, None
 
     def classify_with_shadow(self, user_input: str) -> Tuple[Optional[LayaRouteResult], Optional[LayaShadowPrediction]]:
-        """Run System 1 classification returning (active_result, shadow_prediction)."""
+        """Run System 1 classification without ever loading models in the request path."""
         now = time.monotonic()
         with self._metrics_lock:
             self._metrics["calls"] += 1
             if now < self._circuit_open_until:
                 self._metrics["circuit_open_skips"] += 1
-                return None, None
+                return self._shadow_skip("circuit_open")
+
+        if not self._ready:
+            with self._metrics_lock:
+                self._metrics["not_ready_skips"] += 1
+                self._metrics["escalations"] += 1
+            self.warmup_background()
+            return self._shadow_skip("not_ready")
 
         if not self._passes_greeting_preguard(user_input):
             with self._metrics_lock:
                 self._metrics["preguard_skips"] += 1
                 self._metrics["escalations"] += 1
-            return None, None
-
-        if not self._ready and self._warming:
-            with self._metrics_lock:
-                self._metrics["escalations"] += 1
-            return None, None
+            return self._shadow_skip("preguard")
 
         if not self._predict_sem.acquire(timeout=0.05):
             with self._metrics_lock:
                 self._metrics["concurrency_skips"] += 1
                 self._metrics["escalations"] += 1
-            return None, None
+            return self._shadow_skip("concurrency_limit")
 
         try:
-            router = self.ensure_ready()
+            router = self._router
+            if router is None:
+                return self._shadow_skip("not_ready")
             t0 = time.perf_counter()
-            pred = router.predict({"message": user_input}, ROUTE_QUESTIONS)
+            pred = router.predict({"message": user_input}, ROUTE_QUESTIONS, model="multilingual")
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if elapsed_ms > self.predict_budget_ms:
                 with self._metrics_lock:
@@ -224,7 +257,7 @@ class LayaSystem1Router:
             if self.mode == "shadow":
                 with self._metrics_lock:
                     self._metrics["shadow_predictions"] += 1
-                return None, LayaShadowPrediction(choice=choice, confidence=confidence)
+                return None, LayaShadowPrediction(choice=choice, confidence=confidence, skipped_reason=None)
 
             if choice == "GREETING" and confidence >= self.greeting_threshold:
                 with self._metrics_lock:
@@ -235,8 +268,8 @@ class LayaSystem1Router:
                 self._metrics["escalations"] += 1
             return None, None
         except Exception as exc:
-            self._record_error(exc)
-            return None, None
+            self._record_predict_error(exc)
+            return self._shadow_skip("predict_error")
         finally:
             self._predict_sem.release()
 
@@ -278,3 +311,10 @@ def get_shared_laya_router(
     if preload and not router.is_ready():
         router.ensure_ready()
     return router
+
+
+def get_all_router_metrics() -> Dict[str, Dict[str, Any]]:
+    """Return metrics snapshots for all initialized shared Laya routers (for /health observability)."""
+    with _SHARED_LOCK:
+        items = list(_SHARED_ROUTERS.items())
+    return {f"{k[0]}@{k[3]}": r.get_metrics() for k, r in items}
