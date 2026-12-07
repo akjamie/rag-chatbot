@@ -4,6 +4,7 @@ import time
 import traceback
 import json
 import asyncio
+from contextvars import ContextVar
 from typing import Dict, Any, Optional, Callable, Awaitable
 
 from pydantic import BaseModel
@@ -22,7 +23,9 @@ from observability.otel_tracer import RAGTracer
 from utils.id_util import get_id
 from utils.logging_util import logger
 from utils.llm_content import extract_text_content
-from utils.laya_router import LayaSystem1Router
+from utils.laya_router import LayaSystem1Router, get_shared_laya_router
+
+_router_trace_meta: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_router_trace_meta", default=None)
 from utils.prompt_loader import load_txt_prompt
 
 # Get absolute path to the project root
@@ -102,11 +105,15 @@ class QueryHandler:
     async def _run_with_trace(self, node: str, awaitable_factory: Callable[[], Awaitable[Any]], *, trace_input: Any):
         """Await a coroutine while emitting start/end/error trace frames."""
         model = self._trace_model_name() if node in ("router", "llm") else None
+        router_meta: Optional[Dict[str, Any]] = {"model": None, "confidence": None} if node == "router" else None
+        meta_token = _router_trace_meta.set(router_meta) if router_meta is not None else None
         start = time.perf_counter()
         emit_trace(node, "start", model=model, input=trace_input)
         try:
             result = await awaitable_factory()
         except Exception as exc:
+            if meta_token is not None:
+                _router_trace_meta.reset(meta_token)
             emit_trace(
                 node,
                 "error",
@@ -115,13 +122,17 @@ class QueryHandler:
                 duration_ms=elapsed_ms(start),
             )
             raise
+        if meta_token is not None:
+            _router_trace_meta.reset(meta_token)
+        resolved_model = (router_meta.get("model") if router_meta else None) or model
+        resolved_conf = router_meta.get("confidence") if router_meta else None
         emit_trace(
             node,
             "end",
-            model=(getattr(self, "_last_router_model", None) or model) if node == "router" else model,
+            model=resolved_model if node == "router" else model,
             output=(
-                {"result": result, "confidence": getattr(self, "_last_router_confidence", None)}
-                if node == "router" and getattr(self, "_last_router_confidence", None) is not None
+                {"result": result, "confidence": resolved_conf}
+                if node == "router" and resolved_conf is not None
                 else self._trace_output_summary(result)
             ),
             duration_ms=elapsed_ms(start),
@@ -466,25 +477,26 @@ class QueryHandler:
         router_cfg = config.get_router_config()
         if not router_cfg.get("enabled") or router_cfg.get("type") != "laya":
             return None
-        self.laya_router = LayaSystem1Router(
+        return get_shared_laya_router(
             model=router_cfg["model"],
-            confidence_threshold=router_cfg["confidence_threshold"],
+            revision=router_cfg.get("revision"),
+            greeting_threshold=router_cfg["greeting_threshold"],
+            mode=router_cfg.get("mode", "active"),
             preload=router_cfg["preload"],
         )
-        return self.laya_router
 
     def _route_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> str:
-        """Route the query via local Laya System 1 when enabled, falling back to System 2 LLM."""
+        """Route the query via local Laya System 1 greeting pre-filter, escalating everything else to System 2."""
         self.logger.info(f"Routing query, user_input:{user_input}, request_id:{request_id}")
-        self._last_router_model = None
-        self._last_router_confidence = None
+        router_meta = _router_trace_meta.get()
 
         laya_client = self._get_laya_router()
         if laya_client is not None:
             laya_res = laya_client.classify(user_input)
             if laya_res is not None:
-                self._last_router_model = laya_res.model
-                self._last_router_confidence = laya_res.confidence
+                if router_meta is not None:
+                    router_meta["model"] = laya_res.model
+                    router_meta["confidence"] = laya_res.confidence
                 self.logger.info(
                     f"Laya System 1 routed query to {laya_res.route} (confidence={laya_res.confidence:.2f})"
                 )
@@ -495,7 +507,8 @@ class QueryHandler:
         )
 
         route = extract_text_content(router_response).strip()
-        self._last_router_model = self._trace_model_name()
+        if router_meta is not None:
+            router_meta["model"] = self._trace_model_name()
         return self._normalize_route(route)
 
     def _process_query(self, user_input: str, user_id: str, session_id: str, request_id: str, original_query: str) -> Dict[str, Any]:

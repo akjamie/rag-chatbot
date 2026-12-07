@@ -169,11 +169,14 @@ class CommonConfig:
     def get_router_config(self) -> Dict[str, Any]:
         """Get System 1 router configuration (fails closed to disabled when omitted)."""
         router_cfg = self.config.get("app", {}).get("models", {}).get("router", {}) or {}
+        threshold = router_cfg.get("greeting_threshold", router_cfg.get("confidence_threshold", 0.94))
         return {
             "enabled": bool(router_cfg.get("enabled", False)),
             "type": router_cfg.get("type", "laya"),
             "model": router_cfg.get("model", "convaiinnovations/laya"),
-            "confidence_threshold": float(router_cfg.get("confidence_threshold", 0.65)),
+            "revision": router_cfg.get("revision"),
+            "mode": str(router_cfg.get("mode", "active")).lower(),
+            "greeting_threshold": float(threshold),
             "preload": bool(router_cfg.get("preload", False)),
         }
 

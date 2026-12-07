@@ -10,8 +10,8 @@ ulid-py==1.1.0
 sqlalchemy==2.0.36
 psycopg==3.2.3
 psycopg-binary==3.2.3
-FlagEmbedding>=1.4.2
-laya>=0.5.12
+FlagEmbedding==1.4.2
+laya==0.5.12
 
 langchain-qdrant==1.1.0
 # langchain-postgres==0.0.12  # pending langchain-core>=1.0 support upstream

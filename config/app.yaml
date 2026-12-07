@@ -16,7 +16,9 @@ app:
       enabled: true
       type: "laya"
       model: "convaiinnovations/laya"
-      confidence_threshold: 0.65
+      revision: "ed6524f5ce8961e6b8dbd25004fa9b8ac8e80ec5"
+      mode: "active"
+      greeting_threshold: 0.94
       preload: false
   embedding:
     input_path: "./data/input"
