@@ -1,0 +1,104 @@
+"""Lightweight LangChain BaseChatModel adapter for Alibaba DashScope compatible-mode Qwen models."""
+
+import os
+from typing import Any, Dict, List, Optional
+
+import httpx
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from utils.llm_content import extract_text_content
+
+
+DEFAULT_DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+
+class ChatQwenCompatible(BaseChatModel):
+    """LangChain chat model calling DashScope OpenAI-compatible /chat/completions via httpx."""
+
+    model: str = "qwen3.8-flash"
+    temperature: float = 0.85
+    base_url: str = DEFAULT_DASHSCOPE_BASE_URL
+    api_key: Optional[str] = None
+    timeout: float = 60.0
+    enable_thinking: bool = False
+
+    @property
+    def _llm_type(self) -> str:
+        return "qwen-compatible"
+
+    def _resolve_api_key(self) -> str:
+        key = self.api_key or os.getenv("DASHSCOPE_API_KEY")
+        if not key:
+            raise ValueError("DASHSCOPE_API_KEY is not set in environment or model configuration.")
+        return key
+
+    def _resolve_endpoint(self) -> str:
+        base = (os.getenv("DASHSCOPE_BASE_URL") or self.base_url or DEFAULT_DASHSCOPE_BASE_URL).rstrip("/")
+        return f"{base}/chat/completions"
+
+    def _build_payload(self, messages: List[BaseMessage], stop: Optional[List[str]] = None) -> Dict[str, Any]:
+        serialized = []
+        for msg in messages:
+            if isinstance(msg, SystemMessage):
+                role = "system"
+            elif isinstance(msg, AIMessage):
+                role = "assistant"
+            elif isinstance(msg, HumanMessage):
+                role = "user"
+            else:
+                role = "user"
+            serialized.append({"role": role, "content": extract_text_content(msg)})
+
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": serialized,
+            "temperature": self.temperature,
+            "enable_thinking": self.enable_thinking,
+        }
+        if stop:
+            payload["stop"] = stop
+        return payload
+
+    def _parse_response(self, resp: httpx.Response) -> ChatResult:
+        if resp.status_code >= 400:
+            raise ValueError(f"DashScope API error ({resp.status_code}): {resp.text[:300]}")
+        data = resp.json()
+        choices = data.get("choices") or []
+        content = ""
+        if choices:
+            message = choices[0].get("message") or {}
+            content = extract_text_content(message.get("content", ""))
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=content))])
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        key = self._resolve_api_key()
+        url = self._resolve_endpoint()
+        payload = self._build_payload(messages, stop=stop)
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(url, headers=headers, json=payload)
+        return self._parse_response(resp)
+
+    async def _agenerate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        key = self._resolve_api_key()
+        url = self._resolve_endpoint()
+        payload = self._build_payload(messages, stop=stop)
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+        return self._parse_response(resp)

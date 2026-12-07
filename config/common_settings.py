@@ -71,6 +71,10 @@ class CommonConfig:
             from langchain_google_genai import GoogleGenerativeAI
             return GoogleGenerativeAI(model=model_name, temperature=0.85)
 
+        if model_type == "qwen" and model_name is not None:
+            from utils.qwen_chat import ChatQwenCompatible
+            return ChatQwenCompatible(model=model_name, temperature=0.85)
+
         if model_type == "anthropic" and model_name is not None:
             from langchain_anthropic import AnthropicLLM
             return AnthropicLLM(model=model_name, temperature=0.85)
@@ -100,6 +104,12 @@ class CommonConfig:
             if model_type == "gemini":
                 from langchain_google_genai import ChatGoogleGenerativeAI
                 return ChatGoogleGenerativeAI(
+                    model=model_name,
+                    temperature=0.85,
+                )
+            elif model_type == "qwen":
+                from utils.qwen_chat import ChatQwenCompatible
+                return ChatQwenCompatible(
                     model=model_name,
                     temperature=0.85,
                 )

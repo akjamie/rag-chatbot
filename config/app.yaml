@@ -4,13 +4,11 @@ app:
       type: "huggingface"
       model: "BAAI/bge-m3"
     llm:
-      type: "gemini"
-      # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
-      model: "gemini-4-hydrogen"
+      type: "qwen"
+      model: "qwen3.8-flash"
     chatllm:
-      type: "gemini"
-      # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
-      model: "gemini-4-hydrogen"
+      type: "qwen"
+      model: "qwen3.8-flash"
     rerank:
       type: "bge"
       model: "BAAI/bge-reranker-v2-m3"
