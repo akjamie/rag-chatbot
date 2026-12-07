@@ -1,16 +1,16 @@
 # ASdlc Latest Risk Assessment Snapshot
-# Generated at: 2026-12-07T00:31:48.687Z
-# Change: laya-system-1-local-router (seq: 4)
+# Generated at: 2026-12-07T00:31:57.324Z
+# Change: laya-system-1-local-router (seq: 5)
 
 schema_version: 1
 change_id: laya-system-1-local-router
-seq: 4
-prev_hash: fd98311b27d6c6c166813f3d9b2042caf29fa4c5f2a24e47acfb37fa10fdd5e4
-timestamp: 2026-12-07T00:31:48.687Z
+seq: 5
+prev_hash: 081477d7430ae62af2324891587a45475bdbf3f45dde5597852300e6e0a86791
+timestamp: 2026-12-07T00:31:57.324Z
 actor:
   type: system
   id: asdlc
-stage: spec
+stage: impl
 role: primary
 compared_to: null
 status: ready
@@ -18,8 +18,8 @@ verdict: escalated
 defaulted_cause: null
 change_type: chore
 source:
-  base_sha: HEAD
-  head_sha: null
+  base_sha: main
+  head_sha: HEAD
   harness_rules_version: 2026.10.0
   engine_version: 1.9.0
   task_ref: null
@@ -29,15 +29,10 @@ risk:
   confidence: high
 vectors:
   v1_intent:
-    level: L0
+    level: L1
     confidence: high
     evaluator_mode: heuristic_seed
-    evidence:
-      - id: V1_AI_TEST_EVALUATION
-        kind: scanner_result
-        signal: soft
-        summary: "Deterministic Heuristic Baseline: Change is strictly confined to test
-          suites, mocks, and test assertions."
+    evidence: []
     unresolved: []
     mandatory_human_review: false
     no_signal: false
@@ -49,19 +44,33 @@ vectors:
     mandatory_human_review: false
     no_signal: true
   v3_topology:
-    level: L1
+    level: L2
     confidence: high
-    evidence: []
+    evidence:
+      - id: V3_HARD_API_CONTRACT
+        kind: rule_hit
+        rule_id: HARD_API_CONTRACT
+        signal: hard
+        summary: Modifies public API contracts, controllers, routers, or schemas (Spring
+          Boot, FastAPI, NestJS, Go, Proto, OpenAPI) (utils/laya_router.py)
+        source: utils/laya_router.py
+      - id: V3_GRAPHIFY_GOD_NODE
+        kind: topology_centrality
+        signal: hard
+        summary: "Touches Graphify AST architectural hub: config/common_settings.py (87
+          inbound refs)"
+        source: config/common_settings.py
     unresolved: []
     mandatory_human_review: false
-    no_signal: true
+    no_signal: false
 governance:
   workflow_mode: spec-first
   spec_approval: human
   implementation_review: ai+human
   auto_approval: disabled
   mode: auto
-reason_codes: []
+reason_codes:
+  - HARD_RULE_HIT
 observations: []
 transition:
   from_level: L2
@@ -69,4 +78,4 @@ transition:
   direction: same
   triggers:
     - Level remains escalated at L2 above baseline L1
-hash: 081477d7430ae62af2324891587a45475bdbf3f45dde5597852300e6e0a86791
+hash: 0619923e2236125c5652366b0b15b72f635a4b2ee1c525b167222a82eb93f94f

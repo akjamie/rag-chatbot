@@ -125,13 +125,7 @@ class CommonConfig:
 
         if model_type == "cross-encoder" and model_name is not None:
             from sentence_transformers import CrossEncoder
-            model_path = Path(os.path.join(BASE_DIR, "../models/models--cross-encoder--ms-marco-MiniLM-L12-v2"))
-            return CrossEncoder(
-                # 'cross-encoder/ms-marco-MiniLM-L12-v2',
-                model_path,
-                max_length=1024,
-                local_files_only=True
-            )
+            return CrossEncoder(model_name, max_length=1024)
 
         if model_type == "qwen3":
             from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
@@ -154,11 +148,14 @@ class CommonConfig:
         raise ValueError(f"Unsupported rerank model type: {model_type}")
 
     def get_tokenizer(self):
-        """Get tokenizer by model name"""
-        model_path = Path(os.path.join(BASE_DIR, "../models/models--cross-encoder--ms-marco-MiniLM-L12-v2"))
-        self.logger.info(f"Get tokenizer by model name: {model_path}")
+        """Get tokenizer by configured embedding model name."""
+        model_name = (
+            self.config.get("app", {}).get("models", {}).get("embedding", {}).get("model")
+            or "BAAI/bge-m3"
+        )
+        self.logger.info(f"Get tokenizer by model name: {model_name}")
         from transformers import AutoTokenizer
-        return AutoTokenizer.from_pretrained(model_path)
+        return AutoTokenizer.from_pretrained(model_name)
     def get_router_config(self) -> Dict[str, Any]:
         """Get System 1 router configuration (fails closed to disabled when omitted)."""
         router_cfg = self.config.get("app", {}).get("models", {}).get("router", {}) or {}

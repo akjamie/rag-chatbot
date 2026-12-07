@@ -1,0 +1,15 @@
+schema: agentic-repo-change
+created: 2026-12-06
+requirement: "Fix ReActAgent ToolDescription.args mismatch and greeting routing, and add structured SSE debug trace events (LLM, tool calls, inputs/outputs, timings) for /chat/stream"
+grillMode: "batch"
+changeType: "fix"
+workflowMode: "spec-first"
+governanceMode: "auto"
+level: "L3"
+levelReason: "Touches Graphify AST architectural hub: handler/tools/base_tool.py (69 inbound refs)"
+targetBranch: "main"
+lastPrType: "impl"
+prUrl: "https://github.com/akjamie/rag-chatbot/pull/26"
+specSha: "00f4a5589c6efb7df58c516837fc2280d4fc4ff8"
+status: "ready_for_impl"
+escalatedInImpl: "true"

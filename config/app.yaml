@@ -2,37 +2,18 @@ app:
   models:
     embedding:
       type: "huggingface"
-#      model: "BAAI/bge-reranker-base"
-      model: "BAAI/bge-large-en-v1.5"
-#      model: "BAAI/bge-large-en-v1.5"
+      model: "BAAI/bge-m3"
     llm:
-#      type: "huggingface"
-#      model: "meta-llama/Llama-2-13b-chat-hf"
-#      type: "sparkllm"
-#      type: "ollama"
-#      model: "qwen2.5"
       type: "gemini"
       # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
       model: "gemini-4-hydrogen"
-#      type: anthropic
-#      model: claude-3-sonnet-20240229
     chatllm:
-#      type: "sparkllm"
-#      type: "qwen"
-#      model: "qwen2.5"
       type: "gemini"
       # Verified against configured Google Gemini endpoint (requires GOOGLE_API_KEY / Gemini v1beta+ access)
       model: "gemini-4-hydrogen"
-#      type: "ollama"
-#      model: "llama3.1"
     rerank:
-#      type: "bge"
-#      model: "BAAI/bge-reranker-base"
-#      model: "BAAI/bge-reranker-large"
-#      model: "BAAI/bge-small-en-v1.5"
-      type: "cross-encoder"
-      model: "cross-encoder/ms-marco-MiniLM-L-12-v2"
-#      model: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+      type: "bge"
+      model: "BAAI/bge-reranker-v2-m3"
     router:
       enabled: true
       type: "laya"
