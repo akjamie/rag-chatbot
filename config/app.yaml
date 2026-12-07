@@ -36,9 +36,9 @@ app:
     router:
       enabled: true
       type: "laya"
-      url: "http://127.0.0.1:8002"
+      model: "convaiinnovations/laya"
       confidence_threshold: 0.65
-      timeout_seconds: 2.0
+      preload: false
   embedding:
     input_path: "./data/input"
     staging_path: "./data/staging"

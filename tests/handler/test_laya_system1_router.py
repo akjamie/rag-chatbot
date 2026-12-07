@@ -1,37 +1,36 @@
-"""Tests for Laya System 1 sidecar client, CommonConfig.get_router_config, and QueryHandler routing."""
+"""Tests for in-process Laya System 1 router, CommonConfig.get_router_config, and QueryHandler routing."""
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-import httpx
 from langchain_core.messages import AIMessage
 
 
-def test_laya_system1_client_confidence_gate_and_fallback():
-    """AC1: LayaSystem1Client returns LayaRouteResult above threshold and None on low confidence or error."""
-    from utils.laya_router import LayaSystem1Client
+def test_laya_system1_router_confidence_gate_and_fallback():
+    """AC1: LayaSystem1Router returns LayaRouteResult above threshold and None on low confidence or error."""
+    from utils.laya_router import LayaSystem1Router
 
-    mock_http = MagicMock()
-    ok_resp = MagicMock(status_code=200)
-    ok_resp.json.return_value = {"route": "GREETING", "confidence": 0.93, "model": "laya-system1"}
-    mock_http.post.return_value = ok_resp
+    mock_laya = MagicMock()
+    mock_laya.predict.return_value = {"route": {"choice": "GREETING", "confidence": 0.93}}
 
-    client = LayaSystem1Client(url="http://127.0.0.1:8002", confidence_threshold=0.65, http_client=mock_http)
-    res = client.classify("hi")
+    router = LayaSystem1Router(
+        model="convaiinnovations/laya",
+        confidence_threshold=0.65,
+        router_instance=mock_laya,
+    )
+    res = router.classify("hi")
     assert res is not None
     assert res.route == "GREETING"
     assert res.confidence == 0.93
     assert res.model == "laya-system1"
 
     # Below confidence threshold -> None (triggers System 2 fallback)
-    low_resp = MagicMock(status_code=200)
-    low_resp.json.return_value = {"route": "GREETING", "confidence": 0.41, "model": "laya-system1"}
-    mock_http.post.return_value = low_resp
-    assert client.classify("maybe") is None
+    mock_laya.predict.return_value = {"route": {"choice": "GREETING", "confidence": 0.41}}
+    assert router.classify("maybe") is None
 
-    # Connection/timeout error -> None (never raises)
-    mock_http.post.side_effect = httpx.ConnectError("sidecar down")
-    assert client.classify("hi") is None
+    # Model / runtime error -> None (never raises)
+    mock_laya.predict.side_effect = RuntimeError("weights missing")
+    assert router.classify("hi") is None
 
 
 def test_query_handler_routes_via_laya_system1_and_falls_back_to_system2():
@@ -49,9 +48,9 @@ def test_query_handler_routes_via_laya_system1_and_falls_back_to_system2():
     qh.config.get_router_config.return_value = {
         "enabled": True,
         "type": "laya",
-        "url": "http://127.0.0.1:8002",
+        "model": "convaiinnovations/laya",
         "confidence_threshold": 0.65,
-        "timeout_seconds": 2.0,
+        "preload": False,
     }
 
     mock_laya = MagicMock()
@@ -71,7 +70,7 @@ def test_query_handler_routes_via_laya_system1_and_falls_back_to_system2():
     router_end = next(f for f in traces if f["node"] == "router" and f["phase"] == "end")
     assert router_end["model"] == "laya-system1"
 
-    # 3) Sidecar miss / low confidence -> falls back to System 2 LLM
+    # 3) Low confidence / error -> falls back to System 2 LLM
     mock_laya.classify.return_value = None
     route_fb = qh._route_query("What is RAG?", "u1", "s1", "r1")
     assert route_fb == "DOMAIN_QUERY"
@@ -85,8 +84,9 @@ def test_common_config_get_router_config():
     cfg = CommonConfig()
     router_cfg = cfg.get_router_config()
     assert router_cfg["type"] == "laya"
-    assert router_cfg["url"] == "http://127.0.0.1:8002"
+    assert router_cfg["model"] == "convaiinnovations/laya"
     assert router_cfg["confidence_threshold"] == 0.65
+    assert router_cfg["preload"] is False
 
     cfg_missing = CommonConfig.__new__(CommonConfig)
     cfg_missing.config = {"app": {"models": {}}}

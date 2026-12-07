@@ -165,9 +165,9 @@ class CommonConfig:
         return {
             "enabled": bool(router_cfg.get("enabled", False)),
             "type": router_cfg.get("type", "laya"),
-            "url": router_cfg.get("url", "http://127.0.0.1:8002"),
+            "model": router_cfg.get("model", "convaiinnovations/laya"),
             "confidence_threshold": float(router_cfg.get("confidence_threshold", 0.65)),
-            "timeout_seconds": float(router_cfg.get("timeout_seconds", 2.0)),
+            "preload": bool(router_cfg.get("preload", False)),
         }
 
     def get_model(self, type):

@@ -1,27 +1,14 @@
-# Technical Design: laya-system-1-local-router
+# Design: laya-system-1-local-router
 
-## Architecture & Component Interaction
+## Overview
+Load `laya.Router` (`convaiinnovations/laya`) directly in-process via `LayaSystem1Router` (`utils/laya_router.py`), matching how `rag-chatbot` loads its other offline models (`CrossEncoder`, `FlagReranker`, `HuggingFaceEmbeddings`).
 
-```mermaid
-flowchart LR
-    QH["QueryHandler._route_query"] -->|router.enabled == true| LayaClient["LayaSystem1Client (utils/laya_router.py)"]
-    LayaClient -->|POST /route| Sidecar["laya_service.py (:8002, .venv-laya)"]
-    Sidecar -->|"route + calibrated confidence"| LayaClient
-    LayaClient -->|"confidence >= threshold"| Return["Return GREETING | DOMAIN_QUERY ($0 API cost)"]
-    LayaClient -->|"confidence < threshold OR timeout/error"| Sys2["Fallback: System 2 self.llm.invoke()"]
-```
+## Dependency Resolution
+- `FlagEmbedding==1.3.2` previously pinned `transformers==4.44.2`, blocking `laya>=0.5.12` (`vegaml>=0.20.0` requires `transformers>=5.17`).
+- Upgrading to `FlagEmbedding>=1.4.2`, `langchain-huggingface==1.3.0`, `torch>=2.6`, and `transformers==5.26.0` resolves all conflicts in the single `rag-chatbot/venv`.
 
-## Interface Contracts & Schemas
-- Sidecar `POST /route`:
-  - Request: `{"user_input": "string"}`
-  - Response: `{"route": "GREETING" | "DOMAIN_QUERY", "confidence": 0.94, "model": "laya-system1", "duration_ms": 35}`
-- `LayaSystem1Client.classify(user_input: str) -> Optional[LayaRouteResult]`:
-  - Reuses a persistent `httpx.Client(timeout=timeout_seconds)`.
-  - Returns `LayaRouteResult(route, confidence, model)` when `confidence >= confidence_threshold`, else `None` (triggering System 2 fallback).
-  - Never raises on connection/timeout/HTTP errors: logs warning and returns `None` so chat availability is never degraded.
-- `QueryHandler`:
-  - Records `_last_router_model` (`"laya-system1"` vs System 2 model ID) and `_last_router_confidence` so `event: trace` (`node: "router"`) accurately attributes System 1 vs System 2.
-
-## Security & Operational NFRs
-- Fails open to System 2 LLM if the Laya sidecar is offline or unreachable, preserving 100% chat availability.
-- Isolated `.venv-laya` preserves `tests/config/test_dependencies.py` exact pins.
+## Runtime Flow
+1. `QueryHandler._route_query` calls `LayaSystem1Router.classify(user_input)` when `app.models.router.enabled` is `True`.
+2. `LayaSystem1Router` lazy-loads (or preloads if `preload: true`) `laya.Router` and runs `router.predict({"message": user_input}, ROUTE_QUESTIONS)`.
+3. If `choice in ("GREETING", "DOMAIN_QUERY")` and `confidence >= confidence_threshold`, it returns `LayaRouteResult` and `QueryHandler` skips System 2 LLM (`self.llm.invoke`), recording `model="laya-system1"` and `confidence` in `trace.v1`.
+4. Otherwise (low confidence or model load/inference error), it returns `None` and `QueryHandler` falls back seamlessly to System 2 LLM.

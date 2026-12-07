@@ -1,11 +1,23 @@
-"""Client for Laya System 1 local routing sidecar with confidence gating and graceful fallback."""
+"""In-process Laya System 1 decision/routing engine with confidence gating and graceful System 2 fallback."""
 
 from dataclasses import dataclass
 from typing import Any, Optional
 
-import httpx
-
 from utils.logging_util import logger
+
+ROUTE_QUESTIONS = {
+    "route": {
+        "type": "choice",
+        "instructions": (
+            "Classify whether the user message is ONLY a simple conversational greeting "
+            "or a domain/knowledge question requiring search or reasoning."
+        ),
+        "criteria": {
+            "GREETING": "Simple greeting or salutation such as hi, hello, hey, good morning, how are you, or 你好.",
+            "DOMAIN_QUERY": "Any knowledge question, technical query, document request, or task.",
+        },
+    }
+}
 
 
 @dataclass(frozen=True)
@@ -15,40 +27,54 @@ class LayaRouteResult:
     model: str = "laya-system1"
 
 
-class LayaSystem1Client:
-    """HTTP client calling the local Laya System 1 sidecar (/route)."""
+class LayaSystem1Router:
+    """In-process Laya System 1 router with confidence gating and graceful fallback."""
 
     def __init__(
         self,
-        url: str = "http://127.0.0.1:8002",
+        model: str = "convaiinnovations/laya",
         confidence_threshold: float = 0.65,
-        timeout_seconds: float = 2.0,
-        http_client: Optional[Any] = None,
+        preload: bool = False,
+        router_instance: Optional[Any] = None,
     ):
-        self.url = (url or "http://127.0.0.1:8002").rstrip("/")
+        self.model = model or "convaiinnovations/laya"
         self.confidence_threshold = float(confidence_threshold)
-        self.timeout_seconds = float(timeout_seconds)
-        self._client = http_client or httpx.Client(timeout=self.timeout_seconds, trust_env=False)
+        self.preload = bool(preload)
+        self._router = router_instance
+        if self._router is None and self.preload:
+            self._ensure_router()
+
+    def _ensure_router(self) -> Any:
+        if self._router is None:
+            from laya import Router
+
+            kwargs = {"preload": True}
+            if self.model and self.model != "convaiinnovations/laya":
+                kwargs["models"] = {"multilingual": self.model}
+            self._router = Router(**kwargs)
+        return self._router
 
     def classify(self, user_input: str) -> Optional[LayaRouteResult]:
-        """Classify user_input via Laya System 1; return None on low confidence or sidecar failure."""
+        """Classify user_input via in-process Laya System 1; return None on low confidence or error."""
         try:
-            resp = self._client.post(f"{self.url}/route", json={"user_input": user_input})
-            if getattr(resp, "status_code", 500) >= 400:
-                logger.warning(f"Laya System 1 sidecar returned HTTP {resp.status_code}; falling back to System 2")
+            router = self._ensure_router()
+            pred = router.predict({"message": user_input}, ROUTE_QUESTIONS)
+            route_info = pred.get("route", {}) if isinstance(pred, dict) else {}
+            choice = str(route_info.get("choice") or route_info.get("label") or "").strip().upper()
+            if choice not in ("GREETING", "DOMAIN_QUERY"):
                 return None
-            data = resp.json()
-            route = str(data.get("route", "")).strip().upper()
-            confidence = float(data.get("confidence", 0.0))
-            model = str(data.get("model") or "laya-system1")
-            if route not in ("GREETING", "DOMAIN_QUERY"):
-                return None
+            probs = route_info.get("probabilities") or {}
+            confidence = float(
+                route_info.get("confidence")
+                or (probs.get(choice) if isinstance(probs, dict) else 0.0)
+                or 0.0
+            )
             if confidence < self.confidence_threshold:
                 logger.info(
                     f"Laya System 1 confidence {confidence:.2f} < {self.confidence_threshold:.2f}; escalating to System 2"
                 )
                 return None
-            return LayaRouteResult(route=route, confidence=confidence, model=model)
+            return LayaRouteResult(route=choice, confidence=confidence, model="laya-system1")
         except Exception as exc:
             logger.warning(f"Laya System 1 unavailable ({exc}); falling back to System 2")
             return None

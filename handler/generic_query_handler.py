@@ -22,7 +22,7 @@ from observability.otel_tracer import RAGTracer
 from utils.id_util import get_id
 from utils.logging_util import logger
 from utils.llm_content import extract_text_content
-from utils.laya_router import LayaSystem1Client
+from utils.laya_router import LayaSystem1Router
 from utils.prompt_loader import load_txt_prompt
 
 # Get absolute path to the project root
@@ -457,7 +457,7 @@ class QueryHandler:
             return "DOMAIN_QUERY"
         return match.group(0)
 
-    def _get_laya_router(self) -> Optional[LayaSystem1Client]:
+    def _get_laya_router(self) -> Optional[LayaSystem1Router]:
         if getattr(self, "laya_router", None) is not None:
             return self.laya_router
         config = getattr(self, "config", None)
@@ -466,10 +466,10 @@ class QueryHandler:
         router_cfg = config.get_router_config()
         if not router_cfg.get("enabled") or router_cfg.get("type") != "laya":
             return None
-        self.laya_router = LayaSystem1Client(
-            url=router_cfg["url"],
+        self.laya_router = LayaSystem1Router(
+            model=router_cfg["model"],
             confidence_threshold=router_cfg["confidence_threshold"],
-            timeout_seconds=router_cfg["timeout_seconds"],
+            preload=router_cfg["preload"],
         )
         return self.laya_router
 

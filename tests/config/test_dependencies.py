@@ -7,7 +7,7 @@ REQUIRED_EXACT_PINS = {
     "langchain-core": "1.7.6",
     "langchain-community": "0.4.2",
     "langgraph": "1.2.20",
-    "langchain-huggingface": "1.2.3",
+    "langchain-huggingface": "1.3.0",
     "langchain-qdrant": "1.1.0",
     "langchain-anthropic": "1.7.6",
     "langchain-google-genai": "4.4.3",
