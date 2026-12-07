@@ -59,7 +59,8 @@ class LayaSystem1Router:
         try:
             router = self._ensure_router()
             pred = router.predict({"message": user_input}, ROUTE_QUESTIONS)
-            route_info = pred.get("route", {}) if isinstance(pred, dict) else {}
+            answers = pred.get("answers", pred) if isinstance(pred, dict) else {}
+            route_info = answers.get("route", {}) if isinstance(answers, dict) else {}
             choice = str(route_info.get("choice") or route_info.get("label") or "").strip().upper()
             if choice not in ("GREETING", "DOMAIN_QUERY"):
                 return None

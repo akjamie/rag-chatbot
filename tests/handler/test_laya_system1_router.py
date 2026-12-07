@@ -11,7 +11,7 @@ def test_laya_system1_router_confidence_gate_and_fallback():
     from utils.laya_router import LayaSystem1Router
 
     mock_laya = MagicMock()
-    mock_laya.predict.return_value = {"route": {"choice": "GREETING", "confidence": 0.93}}
+    mock_laya.predict.return_value = {"answers": {"route": {"choice": "GREETING", "confidence": 0.93}}}
 
     router = LayaSystem1Router(
         model="convaiinnovations/laya",
@@ -25,7 +25,7 @@ def test_laya_system1_router_confidence_gate_and_fallback():
     assert res.model == "laya-system1"
 
     # Below confidence threshold -> None (triggers System 2 fallback)
-    mock_laya.predict.return_value = {"route": {"choice": "GREETING", "confidence": 0.41}}
+    mock_laya.predict.return_value = {"answers": {"route": {"choice": "GREETING", "confidence": 0.41}}}
     assert router.classify("maybe") is None
 
     # Model / runtime error -> None (never raises)
