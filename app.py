@@ -99,6 +99,17 @@ async def lifespan(app: FastAPI):
         logger.info(f"Proxy setup {'enabled' if proxy_result else 'disabled'}")
 
         # Initialize other components (make this non-blocking)
+        router_cfg = base_config.get_router_config()
+        if router_cfg.get("enabled") and router_cfg.get("type") == "laya":
+            from utils.laya_router import get_shared_laya_router
+
+            get_shared_laya_router(
+                model=router_cfg["model"],
+                revision=router_cfg.get("revision"),
+                greeting_threshold=router_cfg["greeting_threshold"],
+                mode=router_cfg.get("mode", "shadow"),
+                preload=False,
+            ).warmup_background()
 
         logger.info("Application startup completed")
 

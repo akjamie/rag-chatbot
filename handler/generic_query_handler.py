@@ -490,9 +490,13 @@ class QueryHandler:
         self.logger.info(f"Routing query, user_input:{user_input}, request_id:{request_id}")
         router_meta = _router_trace_meta.get()
 
+        shadow_pred = None
         laya_client = self._get_laya_router()
         if laya_client is not None:
-            laya_res = laya_client.classify(user_input)
+            if hasattr(laya_client, "classify_with_shadow"):
+                laya_res, shadow_pred = laya_client.classify_with_shadow(user_input)
+            else:
+                laya_res = laya_client.classify(user_input)
             if laya_res is not None:
                 if router_meta is not None:
                     router_meta["model"] = laya_res.model
@@ -506,10 +510,21 @@ class QueryHandler:
             self.semantic_router_prompt.format(user_input=user_input)
         )
 
-        route = extract_text_content(router_response).strip()
+        normalized_route = self._normalize_route(extract_text_content(router_response).strip())
+        if shadow_pred is not None:
+            self.logger.info(
+                {
+                    "event": "laya_shadow_eval",
+                    "request_id": request_id,
+                    "laya_choice": shadow_pred.choice,
+                    "laya_conf": round(shadow_pred.confidence, 4),
+                    "llm_route": normalized_route,
+                    "agree": shadow_pred.choice == normalized_route,
+                }
+            )
         if router_meta is not None:
             router_meta["model"] = self._trace_model_name()
-        return self._normalize_route(route)
+        return normalized_route
 
     def _process_query(self, user_input: str, user_id: str, session_id: str, request_id: str, original_query: str) -> Dict[str, Any]:
         try:

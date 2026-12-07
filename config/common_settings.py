@@ -167,15 +167,25 @@ class CommonConfig:
         from transformers import AutoTokenizer
         return AutoTokenizer.from_pretrained(model_name)
     def get_router_config(self) -> Dict[str, Any]:
-        """Get System 1 router configuration (fails closed to disabled when omitted)."""
+        """Get System 1 router configuration (fails closed to disabled when omitted; honors ROUTER_ENABLED kill switch)."""
         router_cfg = self.config.get("app", {}).get("models", {}).get("router", {}) or {}
+        enabled = bool(router_cfg.get("enabled", False))
+        env_override = os.environ.get("ROUTER_ENABLED")
+        if env_override is not None:
+            enabled = env_override.strip().lower() in ("1", "true", "yes", "on")
+
+        raw_mode = router_cfg.get("mode")
+        mode = (raw_mode if raw_mode is not None else "shadow").strip().lower()
+        if mode not in ("active", "shadow"):
+            raise ValueError(f"Unsupported app.models.router.mode: {mode!r}")
+
         threshold = router_cfg.get("greeting_threshold", router_cfg.get("confidence_threshold", 0.94))
         return {
-            "enabled": bool(router_cfg.get("enabled", False)),
+            "enabled": enabled,
             "type": router_cfg.get("type", "laya"),
             "model": router_cfg.get("model", "convaiinnovations/laya"),
-            "revision": router_cfg.get("revision"),
-            "mode": str(router_cfg.get("mode", "active")).lower(),
+            "revision": router_cfg.get("revision") or "ed6524f5ce8961e6b8dbd25004fa9b8ac8e80ec5",
+            "mode": mode,
             "greeting_threshold": float(threshold),
             "preload": bool(router_cfg.get("preload", False)),
         }

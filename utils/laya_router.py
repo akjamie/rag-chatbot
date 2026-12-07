@@ -1,11 +1,16 @@
 """In-process Laya System 1 greeting pre-filter with singleton caching, circuit breaker, and shadow mode."""
 
 from dataclasses import dataclass
+import re
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
 from utils.logging_util import logger
+
+DEFAULT_LAYA_REVISION = "ed6524f5ce8961e6b8dbd25004fa9b8ac8e80ec5"
+VALID_MODES = ("active", "shadow")
+_PREGUARD_BLOCK_RE = re.compile(r"([?？\d]|https?://|```)", re.IGNORECASE)
 
 ROUTE_QUESTIONS = {
     "route": {
@@ -29,147 +34,247 @@ class LayaRouteResult:
     model: str = "laya-system1"
 
 
+@dataclass(frozen=True)
+class LayaShadowPrediction:
+    choice: str
+    confidence: float
+
+
 class LayaSystem1Router:
     """In-process Laya System 1 pre-filter with asymmetric greeting-only gating, circuit breaker, and shadow mode."""
 
     def __init__(
         self,
         model: str = "convaiinnovations/laya",
-        revision: Optional[str] = "ed6524f5ce8961e6b8dbd25004fa9b8ac8e80ec5",
+        revision: Optional[str] = DEFAULT_LAYA_REVISION,
         greeting_threshold: float = 0.94,
-        mode: str = "active",
+        mode: str = "shadow",
         preload: bool = False,
         max_consecutive_failures: int = 3,
         cooldown_seconds: float = 60.0,
+        max_concurrent_predict: int = 4,
+        predict_budget_ms: float = 250.0,
         router_instance: Optional[Any] = None,
     ):
+        normalized_mode = (mode or "shadow").strip().lower()
+        if normalized_mode not in VALID_MODES:
+            raise ValueError(f"Unsupported router mode {mode!r}; expected one of {VALID_MODES}")
+
         self.model = model or "convaiinnovations/laya"
-        self.revision = revision
+        self.revision = revision or DEFAULT_LAYA_REVISION
         self.greeting_threshold = float(greeting_threshold)
-        self.mode = (mode or "active").lower()
+        self.mode = normalized_mode
         self.preload = bool(preload)
         self.max_consecutive_failures = int(max_consecutive_failures)
         self.cooldown_seconds = float(cooldown_seconds)
+        self.predict_budget_ms = float(predict_budget_ms)
         self._router = router_instance
-        self._lock = threading.Lock()
+        self._ready = router_instance is not None
+        self._warming = False
+
+        # Separate load lock from metrics lock so cold-start loading never blocks metrics or fast escalations.
+        self._load_lock = threading.Lock()
+        self._metrics_lock = threading.Lock()
+        self._predict_sem = threading.Semaphore(max(1, int(max_concurrent_predict)))
+
         self._consecutive_failures = 0
         self._circuit_open_until = 0.0
         self._metrics: Dict[str, int] = {
             "calls": 0,
             "greeting_hits": 0,
             "escalations": 0,
+            "preguard_skips": 0,
             "shadow_predictions": 0,
             "errors": 0,
             "circuit_open_skips": 0,
+            "concurrency_skips": 0,
+            "budget_overruns": 0,
         }
         if self._router is None and self.preload:
-            self._ensure_router()
+            self.ensure_ready()
 
-    def _ensure_router(self) -> Any:
-        if self._router is None:
-            with self._lock:
-                if self._router is None:
-                    from laya import Router
+    def is_ready(self) -> bool:
+        return self._ready
 
-                    kwargs: Dict[str, Any] = {"preload": True}
-                    if self.revision:
-                        kwargs["revision"] = self.revision
-                    if self.model and self.model != "convaiinnovations/laya":
-                        kwargs["models"] = {"multilingual": self.model}
-                    self._router = Router(**kwargs)
+    def ensure_ready(self) -> Any:
+        """Load ONLY the multilingual checkpoint once per process under _load_lock."""
+        if self._router is not None:
+            self._ready = True
+            return self._router
+        with self._load_lock:
+            if self._router is None:
+                from laya import Router
+
+                kwargs: Dict[str, Any] = {
+                    "preload": False,
+                    "default": "multilingual",
+                    "revision": self.revision,
+                }
+                if self.model and self.model != "convaiinnovations/laya":
+                    kwargs["models"] = {"multilingual": self.model}
+                router = Router(**kwargs)
+                router.load("multilingual")
+                self._router = router
+                self._ready = True
         return self._router
 
+    def warmup_background(self) -> None:
+        """Start non-blocking background warmup thread (idempotent)."""
+        if self._ready or self._warming:
+            return
+        self._warming = True
+
+        def _bg():
+            try:
+                self.ensure_ready()
+            except Exception as exc:
+                logger.warning(f"Laya System 1 background warmup failed ({exc}); will retry on demand")
+            finally:
+                self._warming = False
+
+        threading.Thread(target=_bg, name="laya-warmup", daemon=True).start()
+
+    @staticmethod
+    def _passes_greeting_preguard(user_input: str) -> bool:
+        text = (user_input or "").strip()
+        if not text or len(text) > 40:
+            return False
+        if _PREGUARD_BLOCK_RE.search(text):
+            return False
+        return True
+
     def get_metrics(self) -> Dict[str, Any]:
-        with self._lock:
+        with self._metrics_lock:
             snap = dict(self._metrics)
+            snap["ready"] = self._ready
             snap["circuit_open"] = time.monotonic() < self._circuit_open_until
             return snap
 
-    def classify(self, user_input: str) -> Optional[LayaRouteResult]:
-        """Short-circuit high-confidence GREETINGs only; return None to escalate or in shadow/open-circuit mode."""
+    def _record_error(self, exc: Any) -> None:
+        with self._metrics_lock:
+            self._metrics["errors"] += 1
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= self.max_consecutive_failures:
+                self._circuit_open_until = time.monotonic() + self.cooldown_seconds
+                logger.error(
+                    f"Laya System 1 circuit breaker opened for {self.cooldown_seconds:.0f}s "
+                    f"after {self._consecutive_failures} consecutive errors: {exc}"
+                )
+            else:
+                logger.warning(f"Laya System 1 unavailable ({exc}); falling back to System 2")
+
+    def classify_with_shadow(self, user_input: str) -> Tuple[Optional[LayaRouteResult], Optional[LayaShadowPrediction]]:
+        """Run System 1 classification returning (active_result, shadow_prediction)."""
         now = time.monotonic()
-        with self._lock:
+        with self._metrics_lock:
             self._metrics["calls"] += 1
             if now < self._circuit_open_until:
                 self._metrics["circuit_open_skips"] += 1
-                return None
+                return None, None
+
+        if not self._passes_greeting_preguard(user_input):
+            with self._metrics_lock:
+                self._metrics["preguard_skips"] += 1
+                self._metrics["escalations"] += 1
+            return None, None
+
+        if not self._ready and self._warming:
+            with self._metrics_lock:
+                self._metrics["escalations"] += 1
+            return None, None
+
+        if not self._predict_sem.acquire(timeout=0.05):
+            with self._metrics_lock:
+                self._metrics["concurrency_skips"] += 1
+                self._metrics["escalations"] += 1
+            return None, None
 
         try:
-            router = self._ensure_router()
+            router = self.ensure_ready()
+            t0 = time.perf_counter()
             pred = router.predict({"message": user_input}, ROUTE_QUESTIONS)
-            with self._lock:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if elapsed_ms > self.predict_budget_ms:
+                with self._metrics_lock:
+                    self._metrics["budget_overruns"] += 1
+
+            answers = pred.get("answers", pred) if isinstance(pred, dict) else None
+            route_info = answers.get("route") if isinstance(answers, dict) else None
+            if not isinstance(route_info, dict):
+                raise ValueError("Missing 'route' payload in Laya prediction")
+
+            choice = str(route_info.get("choice") or route_info.get("label") or "").strip().upper()
+            if choice not in ("GREETING", "DOMAIN_QUERY"):
+                raise ValueError(f"Invalid Laya choice {choice!r}")
+
+            raw_conf = route_info.get("confidence")
+            if raw_conf is None:
+                probs = route_info.get("probabilities") or {}
+                raw_conf = probs.get(choice) if isinstance(probs, dict) else None
+            if raw_conf is None:
+                raise ValueError("Missing confidence/probability in Laya prediction")
+
+            confidence = float(raw_conf)
+            if not (0.0 <= confidence <= 1.0):
+                raise ValueError(f"Out-of-range confidence {confidence}")
+
+            with self._metrics_lock:
                 self._consecutive_failures = 0
 
-            answers = pred.get("answers", pred) if isinstance(pred, dict) else {}
-            route_info = answers.get("route", {}) if isinstance(answers, dict) else {}
-            choice = str(route_info.get("choice") or route_info.get("label") or "").strip().upper()
-            probs = route_info.get("probabilities") or {}
-            confidence = float(
-                route_info.get("confidence")
-                or (probs.get(choice) if isinstance(probs, dict) else 0.0)
-                or 0.0
-            )
-
             if self.mode == "shadow":
-                with self._lock:
+                with self._metrics_lock:
                     self._metrics["shadow_predictions"] += 1
-                logger.info(
-                    f"[SHADOW] Laya System 1 predicted choice={choice or 'NONE'} (confidence={confidence:.4f}); "
-                    "continuing with System 2"
-                )
-                return None
+                return None, LayaShadowPrediction(choice=choice, confidence=confidence)
 
-            # Asymmetric error-cost gate: ONLY short-circuit high-confidence GREETINGs.
-            # Domain queries or uncertain inputs always escalate to System 2 so retrieval is never skipped.
             if choice == "GREETING" and confidence >= self.greeting_threshold:
-                with self._lock:
+                with self._metrics_lock:
                     self._metrics["greeting_hits"] += 1
-                return LayaRouteResult(route="GREETING", confidence=confidence, model="laya-system1")
+                return LayaRouteResult(route="GREETING", confidence=confidence, model="laya-system1"), None
 
-            with self._lock:
+            with self._metrics_lock:
                 self._metrics["escalations"] += 1
-            logger.info(
-                f"Laya System 1 escalating to System 2 (choice={choice or 'NONE'}, confidence={confidence:.4f}, "
-                f"greeting_threshold={self.greeting_threshold:.2f})"
-            )
-            return None
+            return None, None
         except Exception as exc:
-            with self._lock:
-                self._metrics["errors"] += 1
-                self._consecutive_failures += 1
-                if self._consecutive_failures >= self.max_consecutive_failures:
-                    self._circuit_open_until = time.monotonic() + self.cooldown_seconds
-                    logger.error(
-                        f"Laya System 1 circuit breaker opened for {self.cooldown_seconds:.0f}s "
-                        f"after {self._consecutive_failures} consecutive errors: {exc}"
-                    )
-                else:
-                    logger.warning(f"Laya System 1 unavailable ({exc}); falling back to System 2")
-            return None
+            self._record_error(exc)
+            return None, None
+        finally:
+            self._predict_sem.release()
+
+    def classify(self, user_input: str) -> Optional[LayaRouteResult]:
+        """Short-circuit high-confidence GREETINGs only; return None to escalate or in shadow/open-circuit mode."""
+        active_res, _ = self.classify_with_shadow(user_input)
+        return active_res
 
 
-_SHARED_ROUTERS: Dict[Tuple[str, Optional[str], float, str], LayaSystem1Router] = {}
+_SHARED_ROUTERS: Dict[Tuple[str, str, float, str], LayaSystem1Router] = {}
 _SHARED_LOCK = threading.Lock()
 
 
 def get_shared_laya_router(
     model: str = "convaiinnovations/laya",
-    revision: Optional[str] = "ed6524f5ce8961e6b8dbd25004fa9b8ac8e80ec5",
+    revision: Optional[str] = DEFAULT_LAYA_REVISION,
     greeting_threshold: float = 0.94,
-    mode: str = "active",
+    mode: str = "shadow",
     preload: bool = False,
 ) -> LayaSystem1Router:
     """Return a process-wide singleton LayaSystem1Router so weights are never reloaded per HTTP request."""
-    key = (model or "convaiinnovations/laya", revision, float(greeting_threshold), (mode or "active").lower())
+    norm_mode = (mode or "shadow").strip().lower()
+    if norm_mode not in VALID_MODES:
+        raise ValueError(f"Unsupported router mode {mode!r}; expected one of {VALID_MODES}")
+    resolved_model = model or "convaiinnovations/laya"
+    resolved_rev = revision or DEFAULT_LAYA_REVISION
+    key = (resolved_model, resolved_rev, float(greeting_threshold), norm_mode)
     with _SHARED_LOCK:
         router = _SHARED_ROUTERS.get(key)
         if router is None:
             router = LayaSystem1Router(
-                model=key[0],
-                revision=key[1],
+                model=resolved_model,
+                revision=resolved_rev,
                 greeting_threshold=key[2],
-                mode=key[3],
-                preload=preload,
+                mode=norm_mode,
+                preload=False,
             )
             _SHARED_ROUTERS[key] = router
-        return router
+    if preload and not router.is_ready():
+        router.ensure_ready()
+    return router
