@@ -121,6 +121,12 @@ async def lifespan(app: FastAPI):
         raise
     finally:
         # Shutdown
+        try:
+            from utils.laya_router import stop_all_warmups
+
+            stop_all_warmups()
+        except Exception:
+            pass
         if embedding_job and embedding_job.scheduler:
             embedding_job.scheduler.shutdown()
         logger.info("Shutting down application...")
@@ -147,7 +153,15 @@ app.include_router(chat_router, prefix="/chat")
 def health():
     from utils.laya_router import get_all_router_metrics
 
-    return {"status": "ok", "router": get_all_router_metrics()}
+    router_cfg = base_config.get_router_config()
+    return {
+        "status": "ok",
+        "router": {
+            "enabled": router_cfg.get("enabled", False),
+            "mode": router_cfg.get("mode", "shadow"),
+            "instances": get_all_router_metrics(),
+        },
+    }
 
 
 if __name__ == "__main__":

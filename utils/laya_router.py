@@ -317,4 +317,12 @@ def get_all_router_metrics() -> Dict[str, Dict[str, Any]]:
     """Return metrics snapshots for all initialized shared Laya routers (for /health observability)."""
     with _SHARED_LOCK:
         items = list(_SHARED_ROUTERS.items())
-    return {f"{k[0]}@{k[3]}": r.get_metrics() for k, r in items}
+    return {f"{k[0]}@{k[1][:8]}@{k[2]}@{k[3]}": r.get_metrics() for k, r in items}
+
+
+def stop_all_warmups() -> None:
+    """Signal all shared router background warmup threads to stop on app shutdown."""
+    with _SHARED_LOCK:
+        routers = list(_SHARED_ROUTERS.values())
+    for r in routers:
+        r._stop_warmup.set()

@@ -32,7 +32,7 @@ app:
       # type: "redis"
       # type: "pgvector"
       collection_name: "rag_docs_bge_m3"
-      cache_collection_name: "response_cache"
+      cache_collection_name: "response_cache_bge_m3"
     graph_store:
       enabled: true
       type: "neo4j"
@@ -46,7 +46,7 @@ app:
       web_search_enabled: true
       max_retries: 1 # max retry for query rewrite
       top_k: 5 # for retrieval top n documents, equal to max_documents
-      relevance_threshold: 9.0 # for filter out low relevance documents
+      relevance_threshold: 0.55 # calibrated [0, 1] scale for normalized bge-reranker-v2-m3 + cosine vector score
       query_rewrite_enabled: true
     grading: # for fact checking, the lower of the score, the higher risk of hallucination
       minimum_score: 0.7

@@ -129,6 +129,7 @@ class CommonConfig:
     def _get_rerank_model(self):
         self.check_config(self.config, ["app", "models", "rerank", "type"], "rerank model is not found")
         self.logger.info(f"rerank model:{self.config['app']['models']['rerank']}")
+        from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
 
         model_type = self.config["app"]["models"]["rerank"].get("type")
         model_name = self.config["app"]["models"]["rerank"].get("model")
@@ -138,14 +139,11 @@ class CommonConfig:
             return CrossEncoder(model_name, max_length=1024)
 
         if model_type == "qwen3":
-            from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
-
             resolved_name = model_name or "Qwen/Qwen3-Reranker-0.6B"
             return RerankerAdapter(Qwen3CausalLMReranker(resolved_name))
 
         if model_type == "jina" and model_name is not None:
             from sentence_transformers import CrossEncoder
-            from handler.tools.reranker_adapter import RerankerAdapter
 
             backend = CrossEncoder(model_name, trust_remote_code=True)
             return RerankerAdapter(backend)
@@ -153,7 +151,7 @@ class CommonConfig:
         if model_type == "bge":
             from FlagEmbedding import FlagReranker
             resolved_name = model_name or "BAAI/bge-reranker-v2-m3"
-            return RerankerAdapter(FlagReranker(resolved_name, use_fp16=True))
+            return RerankerAdapter(FlagReranker(resolved_name, use_fp16=True, normalize=True))
 
         raise ValueError(f"Unsupported rerank model type: {model_type}")
 
@@ -326,10 +324,17 @@ class CommonConfig:
 
         if vector_store_type == "qdrant":
             from langchain_qdrant import QdrantVectorStore
-            return QdrantVectorStore.from_documents(
-                documents=[],
-                embedding=self.get_model("embedding"),
+            if isForCache:
+                return QdrantVectorStore.from_documents(
+                    documents=[],
+                    embedding=self.get_model("embedding"),
+                    collection_name=collection_name,
+                    url=os.environ["QDRANT_URL"],
+                    api_key=os.environ["QDRANT_API_KEY"],
+                )
+            return QdrantVectorStore.from_existing_collection(
                 collection_name=collection_name,
+                embedding=self.get_model("embedding"),
                 url=os.environ["QDRANT_URL"],
                 api_key=os.environ["QDRANT_API_KEY"],
             )

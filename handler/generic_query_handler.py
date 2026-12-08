@@ -493,6 +493,35 @@ class QueryHandler:
         shadow_pred = None
         laya_client = self._get_laya_router()
         if laya_client is not None:
+            if getattr(laya_client, "mode", "active") == "shadow" and hasattr(laya_client, "classify_with_shadow"):
+                # Run Laya shadow prediction concurrently with System 2 LLM so shadow mode adds ~0ms serial latency.
+                import concurrent.futures
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    shadow_fut = pool.submit(laya_client.classify_with_shadow, user_input)
+                    router_response = self.llm.invoke(
+                        self.semantic_router_prompt.format(user_input=user_input)
+                    )
+                    try:
+                        _, shadow_pred = shadow_fut.result(timeout=0.35)
+                    except Exception:
+                        shadow_pred = None
+                normalized_route = self._normalize_route(extract_text_content(router_response).strip())
+                if shadow_pred is not None:
+                    payload = {
+                        "event": "laya_shadow_eval",
+                        "request_id": request_id,
+                        "laya_choice": shadow_pred.choice,
+                        "laya_conf": round(shadow_pred.confidence, 4) if shadow_pred.confidence is not None else None,
+                        "skipped_reason": shadow_pred.skipped_reason,
+                        "llm_route": normalized_route,
+                        "agree": (shadow_pred.choice == normalized_route) if shadow_pred.choice is not None else None,
+                    }
+                    self.logger.info(json.dumps(payload, ensure_ascii=False))
+                if router_meta is not None:
+                    router_meta["model"] = self._trace_model_name()
+                return normalized_route
+
             if hasattr(laya_client, "classify_with_shadow"):
                 laya_res, shadow_pred = laya_client.classify_with_shadow(user_input)
             else:
@@ -511,17 +540,6 @@ class QueryHandler:
         )
 
         normalized_route = self._normalize_route(extract_text_content(router_response).strip())
-        if shadow_pred is not None:
-            payload = {
-                "event": "laya_shadow_eval",
-                "request_id": request_id,
-                "laya_choice": shadow_pred.choice,
-                "laya_conf": round(shadow_pred.confidence, 4) if shadow_pred.confidence is not None else None,
-                "skipped_reason": shadow_pred.skipped_reason,
-                "llm_route": normalized_route,
-                "agree": (shadow_pred.choice == normalized_route) if shadow_pred.choice is not None else None,
-            }
-            self.logger.info(json.dumps(payload, ensure_ascii=False))
         if router_meta is not None:
             router_meta["model"] = self._trace_model_name()
         return normalized_route
