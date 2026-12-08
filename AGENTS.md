@@ -1,10 +1,10 @@
 <!-- asdlc:routing -->
 ## Agentic SDLC — Two-Track Execution Flow
 
-Everything runs through `asdlc` - do NOT call `openspec ...` directly. Check current level and mode with `asdlc status <ID>`.
+Everything runs through `asdlc` - do NOT call `openspec ...` directly, and do NOT bypass `asdlc pr` with raw `gh pr create` / `glab mr create`. Check current level and mode with `asdlc status <ID>`.
 
 ### 📌 Track A: High-Risk & Core Modules (L2/L3 or spec-first)
-Dual-PR lifecycle with cryptographic intent lock:
+Dual-PR lifecycle with cryptographic intent lock (**NEVER bundle spec and implementation into a Single PR**):
 1. `asdlc new "<intent>"` (scaffold + explore + **grill-me interview embedded**, settle `clarifications.md`, then author proposal/specs) -> 
 2. `asdlc lint <ID>` -> 3. `asdlc pr <ID> <target>` (Spec PR) -> 4. Human merge & `asdlc approve <ID>` -> 
 5. `asdlc apply <ID>` (TDD loop) -> 6. `asdlc verify <ID>` -> 7. `asdlc pr <ID> <target>` (Impl PR) -> 8. `asdlc archive <ID>`.
@@ -22,16 +22,16 @@ Need orientation? `asdlc status <ID>` (where am I / next command) and `asdlc doc
 ## System status (from the knowledge graph, generated - do not hand-edit)
 
 God nodes (most connected):
-  1. CommonConfig - 68 edges
-  2. ConversationHistoryRepository - 31 edges
-  3. ResponseFormatter - 28 edges
-  4. BaseTool - 27 edges
-  5. ReActAgent - 26 edges
-  6. ConversationHistoryHelper - 24 edges
-  7. ToolArgument - 24 edges
-  8. QueryHandler - 22 edges
-  9. ToolDescription - 22 edges
-  10. DocumentRetriever - 20 edges
+  1. CommonConfig - 77 edges
+  2. QueryHandler - 40 edges
+  3. ReActAgent - 30 edges
+  4. DocumentRetriever - 30 edges
+  5. ConversationHistoryRepository - 29 edges
+  6. LangGraphRAGAgent - 27 edges
+  7. ResponseFormatter - 27 edges
+  8. BaseTool - 26 edges
+  9. SuggestedQuestionsGenerator - 25 edges
+  10. ConversationHistoryHelper - 23 edges
 
 _Architectural hubs = the most-connected modules. Run `asdlc new <change>`
 to query the graph for detail._
