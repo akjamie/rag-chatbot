@@ -20,9 +20,7 @@ Currently `QueryHandler._route_query` invokes the online System 2 LLM (`self.llm
 - `config/app.yaml`
 - `app.py`
 - `handler/generic_query_handler.py`
-- `handler/tools/document_retriever.py`
 - `tests/handler/test_laya_system1_router.py` (new)
-- `tests/handler/test_reranker.py`
 - `eval/laya_greeting_eval.py` (new)
 - `eval/data/greeting_router_eval.jsonl` (new)
 - `openspec/changes/archive/2026-12-06-establish-eval-and-observability/review.md`
