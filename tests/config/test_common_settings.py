@@ -71,3 +71,22 @@ def test_get_model_config(common_config):
     model = common_config.get_model("llm")
     assert model is not None
 
+
+def test_get_vector_store_uses_existing_collection_for_retrieval(monkeypatch):
+    """AC3: CommonConfig.get_vector_store(isForCache=False) uses from_existing_collection on rag_docs_bge_m3."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-key")
+
+    cfg = CommonConfig()
+    assert cfg.config["app"]["models"]["embedding"]["model"] == "BAAI/bge-m3"
+    assert cfg.config["app"]["embedding"]["vector_store"]["collection_name"] == "rag_docs_bge_m3"
+    assert cfg.config["app"]["embedding"]["vector_store"]["cache_collection_name"] == "response_cache_bge_m3"
+
+    cfg.get_model = MagicMock(return_value=MagicMock())
+    with patch("langchain_qdrant.QdrantVectorStore.from_existing_collection") as mock_existing:
+        mock_existing.return_value = MagicMock()
+        cfg.get_vector_store(isForCache=False)
+        assert mock_existing.call_args.kwargs["collection_name"] == "rag_docs_bge_m3"
+
