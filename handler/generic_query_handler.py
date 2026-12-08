@@ -4,6 +4,7 @@ import time
 import traceback
 import json
 import asyncio
+from contextvars import ContextVar
 from typing import Dict, Any, Optional, Callable, Awaitable
 
 from pydantic import BaseModel
@@ -22,6 +23,9 @@ from observability.otel_tracer import RAGTracer
 from utils.id_util import get_id
 from utils.logging_util import logger
 from utils.llm_content import extract_text_content
+from utils.laya_router import LayaSystem1Router, get_shared_laya_router
+
+_router_trace_meta: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_router_trace_meta", default=None)
 from utils.prompt_loader import load_txt_prompt
 
 # Get absolute path to the project root
@@ -101,11 +105,15 @@ class QueryHandler:
     async def _run_with_trace(self, node: str, awaitable_factory: Callable[[], Awaitable[Any]], *, trace_input: Any):
         """Await a coroutine while emitting start/end/error trace frames."""
         model = self._trace_model_name() if node in ("router", "llm") else None
+        router_meta: Optional[Dict[str, Any]] = {"model": None, "confidence": None} if node == "router" else None
+        meta_token = _router_trace_meta.set(router_meta) if router_meta is not None else None
         start = time.perf_counter()
         emit_trace(node, "start", model=model, input=trace_input)
         try:
             result = await awaitable_factory()
         except Exception as exc:
+            if meta_token is not None:
+                _router_trace_meta.reset(meta_token)
             emit_trace(
                 node,
                 "error",
@@ -114,11 +122,19 @@ class QueryHandler:
                 duration_ms=elapsed_ms(start),
             )
             raise
+        if meta_token is not None:
+            _router_trace_meta.reset(meta_token)
+        resolved_model = (router_meta.get("model") if router_meta else None) or model
+        resolved_conf = router_meta.get("confidence") if router_meta else None
         emit_trace(
             node,
             "end",
-            model=model,
-            output=self._trace_output_summary(result),
+            model=resolved_model if node == "router" else model,
+            output=(
+                {"result": result, "confidence": resolved_conf}
+                if node == "router" and resolved_conf is not None
+                else self._trace_output_summary(result)
+            ),
             duration_ms=elapsed_ms(start),
         )
         return result
@@ -452,16 +468,81 @@ class QueryHandler:
             return "DOMAIN_QUERY"
         return match.group(0)
 
+    def _get_laya_router(self) -> Optional[LayaSystem1Router]:
+        if getattr(self, "laya_router", None) is not None:
+            return self.laya_router
+        config = getattr(self, "config", None)
+        if config is None or not hasattr(config, "get_router_config"):
+            return None
+        router_cfg = config.get_router_config()
+        if not router_cfg.get("enabled") or router_cfg.get("type") != "laya":
+            return None
+        return get_shared_laya_router(
+            model=router_cfg["model"],
+            revision=router_cfg.get("revision"),
+            greeting_threshold=router_cfg["greeting_threshold"],
+            mode=router_cfg.get("mode", "active"),
+            preload=router_cfg["preload"],
+        )
+
     def _route_query(self, user_input: str, user_id: str, session_id: str, request_id: str) -> str:
-        """Route the query to appropriate handler based on semantic content"""
+        """Route the query via local Laya System 1 greeting pre-filter, escalating everything else to System 2."""
         self.logger.info(f"Routing query, user_input:{user_input}, request_id:{request_id}")
+        router_meta = _router_trace_meta.get()
+
+        shadow_pred = None
+        laya_client = self._get_laya_router()
+        if laya_client is not None:
+            if getattr(laya_client, "mode", "active") == "shadow" and hasattr(laya_client, "classify_with_shadow"):
+                # Run Laya shadow prediction concurrently with System 2 LLM so shadow mode adds ~0ms serial latency.
+                import concurrent.futures
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    shadow_fut = pool.submit(laya_client.classify_with_shadow, user_input)
+                    router_response = self.llm.invoke(
+                        self.semantic_router_prompt.format(user_input=user_input)
+                    )
+                    try:
+                        _, shadow_pred = shadow_fut.result(timeout=0.35)
+                    except Exception:
+                        shadow_pred = None
+                normalized_route = self._normalize_route(extract_text_content(router_response).strip())
+                if shadow_pred is not None:
+                    payload = {
+                        "event": "laya_shadow_eval",
+                        "request_id": request_id,
+                        "laya_choice": shadow_pred.choice,
+                        "laya_conf": round(shadow_pred.confidence, 4) if shadow_pred.confidence is not None else None,
+                        "skipped_reason": shadow_pred.skipped_reason,
+                        "llm_route": normalized_route,
+                        "agree": (shadow_pred.choice == normalized_route) if shadow_pred.choice is not None else None,
+                    }
+                    self.logger.info(json.dumps(payload, ensure_ascii=False))
+                if router_meta is not None:
+                    router_meta["model"] = self._trace_model_name()
+                return normalized_route
+
+            if hasattr(laya_client, "classify_with_shadow"):
+                laya_res, shadow_pred = laya_client.classify_with_shadow(user_input)
+            else:
+                laya_res = laya_client.classify(user_input)
+            if laya_res is not None:
+                if router_meta is not None:
+                    router_meta["model"] = laya_res.model
+                    router_meta["confidence"] = laya_res.confidence
+                self.logger.info(
+                    f"Laya System 1 routed query to {laya_res.route} (confidence={laya_res.confidence:.2f})"
+                )
+                return laya_res.route
 
         router_response = self.llm.invoke(
             self.semantic_router_prompt.format(user_input=user_input)
         )
 
-        route = extract_text_content(router_response).strip()
-        return self._normalize_route(route)
+        normalized_route = self._normalize_route(extract_text_content(router_response).strip())
+        if router_meta is not None:
+            router_meta["model"] = self._trace_model_name()
+        return normalized_route
 
     def _process_query(self, user_input: str, user_id: str, session_id: str, request_id: str, original_query: str) -> Dict[str, Any]:
         try:
