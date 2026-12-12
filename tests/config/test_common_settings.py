@@ -73,7 +73,7 @@ def test_get_model_config(common_config):
 
 
 def test_get_vector_store_uses_existing_collection_for_retrieval(monkeypatch):
-    """AC3: CommonConfig.get_vector_store(isForCache=False) uses from_existing_collection on rag_docs_bge_m3."""
+    """AC3: Retrieval uses rag_docs alias with vector_name='dense' on hybrid collections, and isForCache=True is safe."""
     from unittest.mock import MagicMock
 
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
@@ -81,12 +81,25 @@ def test_get_vector_store_uses_existing_collection_for_retrieval(monkeypatch):
 
     cfg = CommonConfig()
     assert cfg.config["app"]["models"]["embedding"]["model"] == "BAAI/bge-m3"
-    assert cfg.config["app"]["embedding"]["vector_store"]["collection_name"] == "rag_docs_bge_m3"
+    assert cfg.config["app"]["embedding"]["vector_store"]["collection_name"] == "rag_docs"
     assert cfg.config["app"]["embedding"]["vector_store"]["cache_collection_name"] == "response_cache_bge_m3"
 
     cfg.get_model = MagicMock(return_value=MagicMock())
-    with patch("langchain_qdrant.QdrantVectorStore.from_existing_collection") as mock_existing:
+    hybrid_info = MagicMock()
+    hybrid_info.config.params.vectors = {"dense": MagicMock()}
+
+    with patch("qdrant_client.QdrantClient") as mock_qclient_cls, \
+         patch("langchain_qdrant.QdrantVectorStore.from_existing_collection") as mock_existing, \
+         patch("langchain_qdrant.QdrantVectorStore.from_documents") as mock_from_docs:
+        mock_qclient_cls.return_value.get_collection.return_value = hybrid_info
         mock_existing.return_value = MagicMock()
+        mock_from_docs.return_value = MagicMock()
+
         cfg.get_vector_store(isForCache=False)
-        assert mock_existing.call_args.kwargs["collection_name"] == "rag_docs_bge_m3"
+        assert mock_existing.call_args.kwargs["collection_name"] == "rag_docs"
+        assert mock_existing.call_args.kwargs["vector_name"] == "dense"
+
+        # isForCache=True must not raise KeyError when app.query_agent.cache is absent
+        cfg.get_vector_store(isForCache=True)
+        mock_from_docs.assert_called_once()
 
