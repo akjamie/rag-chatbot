@@ -19,7 +19,7 @@ class TavilyWebSearch(BaseTool):
         else:
             self.logger.info("Web search is disabled")
 
-    def run(self, **kwargs) -> List[Dict[str, Any]]:
+    def run(self, query: str = None, **kwargs) -> List[Dict[str, Any]]:
         """
         Execute web search with error handling and logging
         
@@ -33,6 +33,8 @@ class TavilyWebSearch(BaseTool):
                 - content: Snippet of relevant content
         """
         try:
+            if query is not None and "query" not in kwargs:
+                kwargs["query"] = query
             self.validate_inputs(**kwargs)
             query = kwargs["query"]
             # search use original query, without much chat histories added

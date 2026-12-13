@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any
 
 from config.common_settings import CommonConfig
@@ -31,6 +31,15 @@ class Citation(BaseModel):
     snippet: Optional[str] = ""
     score: Optional[float] = None
     last_validated: Optional[str] = None
+
+    @field_validator("heading_path", mode="before")
+    @classmethod
+    def _coerce_heading_path(cls, value: Any) -> List[str]:
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            return [value]
+        return list(value)
 
 
 # New response models for session history

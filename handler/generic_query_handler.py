@@ -194,7 +194,8 @@ class QueryHandler:
     @staticmethod
     def _format_sse(event: str, data: Any) -> str:
         """Format a named SSE frame with JSON payload."""
-        payload = json.dumps(data, ensure_ascii=False)
+        from conversation.conversation_history_helper import _to_json_safe
+        payload = json.dumps(_to_json_safe(data), ensure_ascii=False)
         return f"event: {event}\ndata: {payload}\n\n"
 
     async def _persist_cancelled_turn(

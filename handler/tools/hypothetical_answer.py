@@ -14,6 +14,10 @@ class HypotheticalAnswerGenerator:
         self.logger = logger
 
 
+    def generate(self, query: str) -> str:
+        """Alias for run(), used by DocumentRetriever."""
+        return self.run(query)
+
     def run(self, query: str) -> str:
 
         try:

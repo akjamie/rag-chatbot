@@ -73,7 +73,7 @@ def test_get_model_config(common_config):
 
 
 def test_get_vector_store_uses_existing_collection_for_retrieval(monkeypatch):
-    """AC3: Retrieval uses rag_docs alias with vector_name='dense' on hybrid collections, and isForCache=True is safe."""
+    """AC3: Retrieval uses rag_docs_bge_m3 with vector_name='dense' on hybrid collections, and isForCache=True is safe."""
     from unittest.mock import MagicMock
 
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
@@ -81,7 +81,7 @@ def test_get_vector_store_uses_existing_collection_for_retrieval(monkeypatch):
 
     cfg = CommonConfig()
     assert cfg.config["app"]["models"]["embedding"]["model"] == "BAAI/bge-m3"
-    assert cfg.config["app"]["embedding"]["vector_store"]["collection_name"] == "rag_docs"
+    assert cfg.config["app"]["embedding"]["vector_store"]["collection_name"] == "rag_docs_bge_m3"
     assert cfg.config["app"]["embedding"]["vector_store"]["cache_collection_name"] == "response_cache_bge_m3"
 
     cfg.get_model = MagicMock(return_value=MagicMock())
@@ -96,7 +96,7 @@ def test_get_vector_store_uses_existing_collection_for_retrieval(monkeypatch):
         mock_from_docs.return_value = MagicMock()
 
         cfg.get_vector_store(isForCache=False)
-        assert mock_existing.call_args.kwargs["collection_name"] == "rag_docs"
+        assert mock_existing.call_args.kwargs["collection_name"] == "rag_docs_bge_m3"
         assert mock_existing.call_args.kwargs["vector_name"] == "dense"
 
         # isForCache=True must not raise KeyError when app.query_agent.cache is absent
