@@ -275,6 +275,7 @@ class QueryHandler:
                     handle_kwargs["trace_callback"] = trace_callback
                     handle_kwargs["trace_id"] = trace_id
                 task = asyncio.create_task(self.handle_async(**handle_kwargs))
+                recorded_trace_steps = []
 
                 while not task.done():
                     if is_disconnected and await is_disconnected():
@@ -288,6 +289,7 @@ class QueryHandler:
                         return
                     done, _ = await asyncio.wait({task}, timeout=0.05)
                     for frame in drain_trace_frames():
+                        recorded_trace_steps.append(frame)
                         yield self._format_sse("trace", frame)
                     if done:
                         break
@@ -297,12 +299,15 @@ class QueryHandler:
                 for _ in range(3):
                     await asyncio.sleep(0)
                     for frame in drain_trace_frames():
+                        recorded_trace_steps.append(frame)
                         yield self._format_sse("trace", frame)
                 result_dict = result.to_dict() if hasattr(result, "to_dict") else result
                 answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
                 citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
                 suggested_questions = result_dict.get("suggested_questions", []) if isinstance(result_dict, dict) else []
                 turn_metadata = dict(result_dict.get("metadata", {})) if isinstance(result_dict, dict) else {}
+                if recorded_trace_steps:
+                    turn_metadata["trace_steps"] = recorded_trace_steps
                 stream_span.set_attribute("rag.citations.count", len(citations))
                 stream_span.set_attribute("gen_ai.usage.output_tokens", len(answer.split()) if answer else 0)
 
