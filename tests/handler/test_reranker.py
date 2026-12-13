@@ -57,6 +57,7 @@ def test_document_retriever_strong_reranker_unwraps_adapter_and_thresholds():
 
     # Use real FlagReranker class (whose __name__ is 'BaseReranker' in FlagEmbedding==1.4.2)
     real_flag = FlagReranker.__new__(FlagReranker)
+    real_flag.pool = None
     assert real_flag.__class__.__name__ == "BaseReranker"
     real_flag.compute_score = lambda pairs: [0.91 if "RAG" in p[1] else 0.12 for p in pairs]
 
