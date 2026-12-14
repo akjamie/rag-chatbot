@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import json
 import time
 from typing import Dict, Any, List, Optional, Type
@@ -116,11 +117,13 @@ class ReActAgent:
             
             # Use the tool's run method directly, wrapped with trace telemetry.
             tool_func = self._traced_tool(tool.run, desc.name)
+            async_tool_func = self._traced_async_tool(tool_func)
             
             langchain_tool = Tool(
                 name=desc.name,
                 description=desc.description,
                 func=tool_func,
+                coroutine=async_tool_func,
                 args_schema=self._create_args_schema(desc.args),
                 return_direct=False
             )
@@ -163,6 +166,16 @@ class ReActAgent:
             return result
 
         return _wrapped
+
+    @staticmethod
+    def _traced_async_tool(sync_traced_func):
+        """Run the traced tool off the event loop while preserving trace ContextVars."""
+
+        async def _async_wrapped(*args, **kwargs):
+            ctx = contextvars.copy_context()
+            return await asyncio.to_thread(ctx.run, sync_traced_func, *args, **kwargs)
+
+        return _async_wrapped
 
     def _create_args_schema(self, args: Dict[str, ToolArgument]) -> Type[BaseModel]:
         """Create a Pydantic schema from the canonical ``ToolDescription.args`` mapping."""
