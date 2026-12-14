@@ -64,6 +64,63 @@ class AgentState:
     error: Optional[str] = None
 
 
+class _FinalAnswerStreamParser:
+    """Incrementally extracts unescaped Final Answer text from ReAct JSON output."""
+
+    def __init__(self, on_delta):
+        self.on_delta = on_delta
+        self.buf = ""
+        self.in_final = False
+        self.pos = 0
+        self.escaped = False
+        self.done = False
+
+    def reset(self):
+        self.buf = ""
+        self.in_final = False
+        self.pos = 0
+        self.escaped = False
+        self.done = False
+
+    def feed(self, chunk_text: str):
+        if not chunk_text or self.done:
+            return
+        self.buf += chunk_text
+        if not self.in_final:
+            if '"Final Answer"' not in self.buf:
+                return
+            import re
+            m = re.search(r'"action_input"\s*:\s*"', self.buf)
+            if not m:
+                return
+            self.in_final = True
+            self.pos = m.end()
+
+        out_chars = []
+        while self.pos < len(self.buf) and not self.done:
+            ch = self.buf[self.pos]
+            self.pos += 1
+            if self.escaped:
+                self.escaped = False
+                if ch == "n":
+                    out_chars.append("\n")
+                elif ch == "t":
+                    out_chars.append("\t")
+                elif ch == "r":
+                    continue
+                else:
+                    out_chars.append(ch)
+            elif ch == "\\":
+                self.escaped = True
+            elif ch == '"':
+                self.done = True
+                break
+            else:
+                out_chars.append(ch)
+        if out_chars:
+            self.on_delta("".join(out_chars))
+
+
 class ReActAgent:
     """Advanced ReAct agent with enhanced reasoning and tool usage"""
 
@@ -244,7 +301,8 @@ class ReActAgent:
                             query: str,
                             user_id: str,
                             session_id: str,
-                            request_id: str) -> QueryResponse:
+                            request_id: str,
+                            token_callback=None) -> QueryResponse:
         try:
             # Get conversation history off the event loop
             history = await asyncio.to_thread(
@@ -260,10 +318,27 @@ class ReActAgent:
                 self.memory.chat_memory.add_user_message(msg.user_input)
                 self.memory.chat_memory.add_ai_message(msg.response)
 
-            # Process query with memory context
-            result = await self.agent_executor.ainvoke({
-                "input": query
-            })
+            # Process query with memory context (stream tokens live when token_callback is provided)
+            result = None
+            if token_callback is not None and hasattr(self.agent_executor, "astream_events"):
+                parser = _FinalAnswerStreamParser(token_callback)
+                async for ev in self.agent_executor.astream_events({"input": query}, version="v2"):
+                    kind = ev.get("event")
+                    if kind == "on_chat_model_start":
+                        parser.reset()
+                    elif kind == "on_chat_model_stream":
+                        chunk = ev.get("data", {}).get("chunk")
+                        content = getattr(chunk, "content", "") if chunk is not None else ""
+                        if isinstance(content, str) and content:
+                            parser.feed(content)
+                    elif kind == "on_chain_end" and ev.get("name") == "AgentExecutor":
+                        out = ev.get("data", {}).get("output")
+                        if isinstance(out, dict) and "output" in out:
+                            result = out
+            if result is None:
+                result = await self.agent_executor.ainvoke({
+                    "input": query
+                })
 
             # Schedule async non-blocking critic scoring (never rewrites answer)
             if self.config.get_query_config("features.async_critic", True):
