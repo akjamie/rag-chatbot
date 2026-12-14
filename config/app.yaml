@@ -17,9 +17,9 @@ app:
       type: "laya"
       model: "convaiinnovations/laya"
       revision: "ed6524f5ce8961e6b8dbd25004fa9b8ac8e80ec5"
-      mode: "shadow"
+      mode: "active"
       greeting_threshold: 0.94
-      preload: false
+      preload: true
   embedding:
     input_path: "./data/input"
     staging_path: "./data/staging"
