@@ -40,6 +40,7 @@ app:
     search:
       provider: "duckduckgo"
       rerank_enabled: true
+      hybrid_enabled: true
       query_expansion_enabled: true
       graph_search_enabled: true
       hypothetical_answer_enabled: true
