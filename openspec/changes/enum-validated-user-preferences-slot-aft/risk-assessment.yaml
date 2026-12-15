@@ -1,0 +1,117 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-12-15T03:18:29.722Z
+# Change: enum-validated-user-preferences-slot-aft (seq: 3)
+
+schema_version: 1
+change_id: enum-validated-user-preferences-slot-aft
+seq: 3
+prev_hash: c99000f3692ddbc41486a6a1d71c87b7c70c3608ca6e537461a09c8bef76f51c
+timestamp: 2026-12-15T03:18:29.722Z
+actor:
+  type: system
+  id: asdlc
+stage: impl
+role: primary
+compared_to: null
+status: ready
+verdict: escalated
+defaulted_cause: null
+change_type: chore
+source:
+  base_sha: origin/main
+  head_sha: HEAD
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L3
+  confidence: high
+vectors:
+  v1_intent:
+    level: L1
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L3
+    confidence: high
+    evidence:
+      - id: V2_HARD_GOV_PLANE
+        kind: rule_hit
+        rule_id: HARD_GOV_PLANE
+        signal: hard
+        summary: Modifies core Agent governance constitution or agent instructions
+          (AGENTS.md)
+        source: AGENTS.md
+      - id: V2_SEM_PY_SECURITY
+        kind: static_semantics
+        signal: hard
+        summary: Python security framework import in api/auth.py
+        source: api/auth.py
+    unresolved: []
+    mandatory_human_review: true
+    no_signal: false
+  v3_topology:
+    level: L2
+    confidence: high
+    evidence:
+      - id: V3_HARD_API_CONTRACT
+        kind: rule_hit
+        rule_id: HARD_API_CONTRACT
+        signal: hard
+        summary: Modifies public API contracts, controllers, routers, or schemas (Spring
+          Boot, FastAPI, NestJS, Go, Proto, OpenAPI)
+          (api/chat_history_routes.py, app.py)
+        source: api/chat_history_routes.py
+      - id: V3_GRAPHIFY_GOD_NODE
+        kind: topology_centrality
+        signal: hard
+        summary: "Touches Graphify AST architectural hub: config/common_settings.py (87
+          inbound refs), conversation/conversation_history_helper.py (21 inbound
+          refs)"
+        source: config/common_settings.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in api/chat_history_routes.py
+        source: api/chat_history_routes.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in api/chat_history_routes.py
+        source: api/chat_history_routes.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in app.py
+        source: app.py
+      - id: V3_SEM_PY_CONTRACT
+        kind: static_semantics
+        signal: hard
+        summary: Python server routing/contract in app.py
+        source: app.py
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+governance:
+  workflow_mode: spec-first
+  spec_approval: human
+  implementation_review: ai+human
+  auto_approval: disabled
+  mode: auto
+reason_codes:
+  - ESCALATED_IN_IMPL
+  - HARD_RULE_HIT
+  - SECURITY_BOUNDARY_POSSIBLE
+observations: []
+transition:
+  from_level: L1
+  to_level: L3
+  direction: up
+  triggers:
+    - Level escalated from L1 to L3
+hash: 74a44583f80d770bc21f9f3d8b85687ae89957c63e9a47cf8be9e292e4682b88

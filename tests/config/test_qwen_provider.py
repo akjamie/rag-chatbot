@@ -23,12 +23,14 @@ def test_chat_qwen_compatible_sync_async_and_missing_key(monkeypatch):
     mock_resp.status_code = 200
     mock_resp.json.return_value = {"choices": [{"message": {"role": "assistant", "content": "OK"}}]}
 
-    with patch("utils.qwen_chat.httpx.Client") as MockClient:
-        MockClient.return_value.__enter__.return_value.post.return_value = mock_resp
+    with patch("utils.qwen_chat._get_sync_client") as mock_get_client:
+        mock_client = MagicMock()
+        mock_client.post.return_value = mock_resp
+        mock_get_client.return_value = mock_client
         out = model.invoke([SystemMessage(content="sys"), HumanMessage(content="hi")], stop=["Observation:"])
         assert isinstance(out, AIMessage)
         assert out.content == "OK"
-        _, kwargs = MockClient.return_value.__enter__.return_value.post.call_args
+        _, kwargs = mock_client.post.call_args
         assert kwargs["json"]["model"] == "qwen3.8-flash"
         assert kwargs["json"]["enable_thinking"] is False
         assert kwargs["json"]["stop"] == ["Observation:"]

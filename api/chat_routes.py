@@ -1,5 +1,5 @@
 import traceback
-from typing import Any, Dict
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import StreamingResponse
@@ -15,9 +15,16 @@ router = APIRouter(tags=['chat'])
 base_config = CommonConfig()
 
 
+class UserPreferences(BaseModel):
+    style: Literal["auto", "concise", "detailed", "executive"] = "auto"
+    language: Literal["auto", "en", "zh-CN"] = "auto"
+    format: Literal["auto", "bullets", "table", "steps"] = "auto"
+
+
 class QueryRequest(BaseModel):
     user_input: str
     debug: bool = False
+    preferences: Optional[UserPreferences] = None
 
 
 class QueryResponse(BaseModel):
@@ -107,6 +114,7 @@ async def stream_query(
                 request_id=request_id,
                 is_disconnected=raw_request.is_disconnected,
                 debug=request.debug,
+                preferences=request.preferences.model_dump() if request.preferences else None,
             ),
             media_type='text/event-stream',
             headers={

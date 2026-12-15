@@ -149,6 +149,7 @@ class QueryHandler:
         trace_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         trace_id: Optional[str] = None,
         token_callback: Optional[Callable[[str], None]] = None,
+        preferences: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Async handler for FastAPI endpoints (offloads sync LLM/DB calls to threadpool)."""
         self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
@@ -181,8 +182,13 @@ class QueryHandler:
                 )
             async def _domain():
                 with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
+                    domain_kwargs: Dict[str, Any] = {"persist": persist}
+                    if token_callback is not None:
+                        domain_kwargs["token_callback"] = token_callback
+                    if preferences is not None:
+                        domain_kwargs["preferences"] = preferences
                     return await self._process_domain_query_async(
-                        user_input, user_id, session_id, request_id, persist=persist, token_callback=token_callback
+                        user_input, user_id, session_id, request_id, **domain_kwargs
                     )
 
             return await self._run_with_trace(
@@ -230,6 +236,7 @@ class QueryHandler:
         request_id: str,
         is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
         debug: bool = False,
+        preferences: Optional[Dict[str, Any]] = None,
     ):
         """Typed SSE event stream (Phase-0 simulated token chunks) with real task cancellation."""
         persisted = False
@@ -287,6 +294,7 @@ class QueryHandler:
                     "request_id": request_id,
                     "persist": False,
                     "token_callback": token_callback,
+                    "preferences": preferences,
                 }
                 if trace_callback is not None:
                     handle_kwargs["trace_callback"] = trace_callback
@@ -425,6 +433,7 @@ class QueryHandler:
         request_id: str,
         persist: bool = True,
         token_callback: Optional[Callable[[str], None]] = None,
+        preferences: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Process domain query asynchronously without duplicating history into user_input."""
         use_langgraph = self.config.get_query_config("features.use_langgraph", False) is True
@@ -433,7 +442,16 @@ class QueryHandler:
             result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
         else:
             agent = ReActAgent(self.llm, self.config)
-            result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id, token_callback=token_callback)
+            process_kwargs: Dict[str, Any] = {
+                "user_id": user_id,
+                "session_id": session_id,
+                "request_id": request_id,
+            }
+            if token_callback is not None:
+                process_kwargs["token_callback"] = token_callback
+            if preferences is not None:
+                process_kwargs["preferences"] = preferences
+            result = await agent.process_query(user_input, **process_kwargs)
         response = result.to_dict() if hasattr(result, "to_dict") else result
         if persist:
             answer_text = response.get("answer", "") if isinstance(response, dict) else str(response)
