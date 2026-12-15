@@ -2,6 +2,26 @@ from datetime import datetime, UTC
 from typing import List, Optional, Dict, Any
 import traceback
 
+
+def _to_json_safe(value: Any) -> Any:
+    """Recursively convert LangChain Documents and other non-JSON objects into JSON-safe structures."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _to_json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_to_json_safe(v) for v in value]
+    if hasattr(value, "page_content") and hasattr(value, "metadata"):
+        return {
+            "page_content": value.page_content,
+            "metadata": _to_json_safe(value.metadata),
+        }
+    if hasattr(value, "model_dump"):
+        return _to_json_safe(value.model_dump())
+    if hasattr(value, "dict"):
+        return _to_json_safe(value.dict())
+    return str(value)
+
 from conversation import ConversationHistory, ChatSession
 from conversation.repositories import ConversationHistoryRepository
 from utils.id_util import get_id
@@ -29,9 +49,9 @@ class ConversationHistoryHelper:
             request_id=request_id,
             user_input=user_input,
             response=response,
-            citations=citations if citations is not None else [],
-            suggested_questions=suggested_questions if suggested_questions is not None else [],
-            turn_metadata=turn_metadata if turn_metadata is not None else {},
+            citations=_to_json_safe(citations) if citations is not None else [],
+            suggested_questions=_to_json_safe(suggested_questions) if suggested_questions is not None else [],
+            turn_metadata=_to_json_safe(turn_metadata) if turn_metadata is not None else {},
             created_at=datetime.now(UTC),
             modified_at=datetime.now(UTC),
             created_by=user_id,

@@ -1,0 +1,4 @@
+# Tasks: upgrade-offline-embedding-baai-bge-m3
+
+- [x] 1.1 [TEST] Add failing tests for AC1 (`CommonConfig.get_model("rerank")`), AC2 (`DocumentRetriever` strong reranker unwrap + `0.55` threshold), and AC3 (`CommonConfig.get_vector_store` `from_existing_collection`) (`tests/handler/test_reranker.py`, `tests/config/test_common_settings.py`). (Red: `3 failed in 7.01s`)
+- [x] 1.2 [IMPL] Fix `RerankerAdapter` import and `normalize=True` in `config/common_settings.py`, unwrap `RerankerAdapter.backend` in `handler/tools/document_retriever.py`, switch retrieval Qdrant to `from_existing_collection`, and update `config/app.yaml` to `BAAI/bge-m3`, `BAAI/bge-reranker-v2-m3`, `rag_docs_bge_m3`, `response_cache_bge_m3`, and `relevance_threshold: 0.55` (`tests/handler/test_reranker.py`, `tests/config/test_common_settings.py`).

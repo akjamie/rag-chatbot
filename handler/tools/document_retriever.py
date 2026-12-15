@@ -63,9 +63,21 @@ class DocumentRetriever(BaseTool):
 
         # Set weights based on reranker type
         if self.rerank_enabled and self.reranker:
-            # Check if using a strong reranker (BGE or similar)
-            reranker_name = str(self.reranker.__class__.__name__).lower()
-            is_strong_reranker = any(name in reranker_name for name in ['bge', 'e5', 'bert'])
+            # Check if using a strong reranker (unwrap RerankerAdapter and check module/qualname/config)
+            backend = getattr(self.reranker, "backend", self.reranker)
+            backend_desc = (
+                f"{backend.__class__.__module__}.{backend.__class__.__qualname__} "
+                f"{getattr(backend, 'model_name_or_path', getattr(backend, 'model_name', ''))}"
+            ).lower()
+            raw_cfg = getattr(config, "config", None)
+            configured_rerank_type = (
+                str(raw_cfg.get("app", {}).get("models", {}).get("rerank", {}).get("type", "") or "").lower()
+                if isinstance(raw_cfg, dict)
+                else ""
+            )
+            is_strong_reranker = configured_rerank_type in ("bge", "qwen3", "jina") or any(
+                name in backend_desc for name in ("flagembedding", "bge", "qwen3", "e5", "bert", "jina")
+            )
 
             # Default weights for strong rerankers (0.7 rerank, 0.3 vector)
             default_rerank_weight = 0.7 if is_strong_reranker else 0.5

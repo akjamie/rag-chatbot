@@ -129,46 +129,43 @@ class CommonConfig:
     def _get_rerank_model(self):
         self.check_config(self.config, ["app", "models", "rerank", "type"], "rerank model is not found")
         self.logger.info(f"rerank model:{self.config['app']['models']['rerank']}")
+        from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
 
         model_type = self.config["app"]["models"]["rerank"].get("type")
         model_name = self.config["app"]["models"]["rerank"].get("model")
 
         if model_type == "cross-encoder" and model_name is not None:
+            import torch
             from sentence_transformers import CrossEncoder
-            model_path = Path(os.path.join(BASE_DIR, "../models/models--cross-encoder--ms-marco-MiniLM-L12-v2"))
-            return CrossEncoder(
-                # 'cross-encoder/ms-marco-MiniLM-L12-v2',
-                model_path,
-                max_length=1024,
-                local_files_only=True
-            )
+            return CrossEncoder(model_name, max_length=1024, activation_fn=torch.nn.Sigmoid())
 
         if model_type == "qwen3":
-            from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
-
             resolved_name = model_name or "Qwen/Qwen3-Reranker-0.6B"
             return RerankerAdapter(Qwen3CausalLMReranker(resolved_name))
 
         if model_type == "jina" and model_name is not None:
+            import torch
             from sentence_transformers import CrossEncoder
-            from handler.tools.reranker_adapter import RerankerAdapter
 
-            backend = CrossEncoder(model_name, trust_remote_code=True)
+            backend = CrossEncoder(model_name, trust_remote_code=True, activation_fn=torch.nn.Sigmoid())
             return RerankerAdapter(backend)
 
         if model_type == "bge":
             from FlagEmbedding import FlagReranker
             resolved_name = model_name or "BAAI/bge-reranker-v2-m3"
-            return RerankerAdapter(FlagReranker(resolved_name, use_fp16=True))
+            return RerankerAdapter(FlagReranker(resolved_name, use_fp16=True, normalize=True))
 
         raise ValueError(f"Unsupported rerank model type: {model_type}")
 
     def get_tokenizer(self):
-        """Get tokenizer by model name"""
-        model_path = Path(os.path.join(BASE_DIR, "../models/models--cross-encoder--ms-marco-MiniLM-L12-v2"))
-        self.logger.info(f"Get tokenizer by model name: {model_path}")
+        """Get tokenizer by configured embedding model name."""
+        model_name = (
+            self.config.get("app", {}).get("models", {}).get("embedding", {}).get("model")
+            or "BAAI/bge-m3"
+        )
+        self.logger.info(f"Get tokenizer by model name: {model_name}")
         from transformers import AutoTokenizer
-        return AutoTokenizer.from_pretrained(model_path)
+        return AutoTokenizer.from_pretrained(model_name)
     def get_router_config(self) -> Dict[str, Any]:
         """Get System 1 router configuration (fails closed to disabled when omitted; honors ROUTER_ENABLED kill switch)."""
         router_cfg = self.config.get("app", {}).get("models", {}).get("router", {}) or {}
@@ -317,22 +314,41 @@ class CommonConfig:
         except (KeyError, TypeError):
             return default_value
 
-    @lru_cache(maxsize=1)
+    @lru_cache(maxsize=2)
     def get_vector_store(self, isForCache=False) -> 'VectorStore':
         """Get vector store"""
         self.logger.info("Get vector store.")
         self.check_config(self.config, ["app", "embedding", "vector_store"], "app vector_store is not found.")
         vector_store_type = self.config["app"]["embedding"]["vector_store"].get("type")
         collection_name = self.config["app"]["embedding"]["vector_store"].get("collection_name")
-        if isForCache and self.config["app"]["query_agent"]["cache"]["enabled"]:
+        cache_enabled = bool(
+            self.config.get("app", {}).get("query_agent", {}).get("cache", {}).get("enabled", False)
+        )
+        if isForCache and cache_enabled:
             collection_name = self.config["app"]["embedding"]["vector_store"].get("cache_collection_name")
 
         if vector_store_type == "qdrant":
             from langchain_qdrant import QdrantVectorStore
-            return QdrantVectorStore.from_documents(
-                documents=[],
-                embedding=self.get_model("embedding"),
+            if isForCache:
+                return QdrantVectorStore.from_documents(
+                    documents=[],
+                    embedding=self.get_model("embedding"),
+                    collection_name=collection_name,
+                    url=os.environ["QDRANT_URL"],
+                    api_key=os.environ["QDRANT_API_KEY"],
+                )
+            from qdrant_client import QdrantClient
+
+            vector_name = ""
+            qdrant_client = QdrantClient(url=os.environ["QDRANT_URL"], api_key=os.environ["QDRANT_API_KEY"])
+            col_info = qdrant_client.get_collection(collection_name)
+            vectors_cfg = getattr(getattr(getattr(col_info, "config", None), "params", None), "vectors", None)
+            if isinstance(vectors_cfg, dict) and "dense" in vectors_cfg:
+                vector_name = "dense"
+            return QdrantVectorStore.from_existing_collection(
                 collection_name=collection_name,
+                embedding=self.get_model("embedding"),
+                vector_name=vector_name,
                 url=os.environ["QDRANT_URL"],
                 api_key=os.environ["QDRANT_API_KEY"],
             )

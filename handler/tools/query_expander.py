@@ -15,6 +15,10 @@ class QueryExpander:
         self.llm = llm
         self.logger = logger
 
+    def expand_query(self, query: str) -> List[str]:
+        """Alias for run(), used by DocumentRetriever."""
+        return self.run(query)
+
     def run(self, query: str) -> List[str]:
         try:
             self.logger.info(f"Expanding query: {query}")

@@ -1,0 +1,11 @@
+schema: agentic-repo-change
+created: 2026-12-15
+requirement: "add enum-validated user preferences slot after system prompt"
+grillMode: "none"
+changeType: "feature"
+workflowMode: "spec-first"
+governanceMode: "auto"
+level: "L3"
+levelReason: "bounded local module change"
+status: ready_for_impl
+escalatedInImpl: "true"

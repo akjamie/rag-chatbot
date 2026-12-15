@@ -2,11 +2,12 @@ from contextlib import asynccontextmanager
 import asyncio
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from langchain_core.globals import set_debug
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 
+from api.auth import get_auth_config, get_current_user
 from api.chat_history_routes import router as chat_history_router
 from api.chat_routes import router as chat_router
 from config.common_settings import CommonConfig
@@ -145,8 +146,13 @@ app.add_middleware(
     expose_headers=["X-Session-Id", "X-Request-Id", "X-User-Id"],
 )
 
-app.include_router(chat_history_router, prefix="/chat")
-app.include_router(chat_router, prefix="/chat")
+app.include_router(chat_history_router, prefix="/chat", dependencies=[Depends(get_current_user)])
+app.include_router(chat_router, prefix="/chat", dependencies=[Depends(get_current_user)])
+
+
+@app.get("/auth/config")
+def auth_config():
+    return get_auth_config()
 
 
 @app.get("/health")

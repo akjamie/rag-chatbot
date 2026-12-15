@@ -46,6 +46,20 @@ class CitationExtractor(BaseTool):
             return False
         return True
 
+    @staticmethod
+    def _truncate_snippet(text: str, max_chars: int = 1200) -> str:
+        """Truncate snippet cleanly at word/newline boundary instead of mid-token."""
+        if not text:
+            return ""
+        cleaned = text.strip()
+        if len(cleaned) <= max_chars:
+            return cleaned
+        cutoff = cleaned[:max_chars]
+        last_break = max(cutoff.rfind("\n"), cutoff.rfind(" "))
+        if last_break > max_chars // 2:
+            cutoff = cutoff[:last_break]
+        return f"{cutoff.rstrip()}..."
+
     def run(self, context: CitationContext) -> List[Dict[str, str]]:
         """Extract citations from provided context"""
         if not self.enabled:
@@ -70,12 +84,16 @@ class CitationExtractor(BaseTool):
                         "doc_id": meta.get("doc_id", ""),
                         "chunk_id": meta.get("chunk_id", ""),
                         "source": source,
+                        "url": meta.get("url") or (source if isinstance(source, str) and source.startswith(("http://", "https://")) else None),
                         "title": meta.get("title", source),
+                        "source_type": meta.get("source_type"),
+                        "content_type": meta.get("content_type") or meta.get("mime_type"),
                         "page_no": meta.get("page_no"),
                         "heading_path": meta.get("heading_path", []),
-                        "snippet": content[:300] if content else "",
+                        "snippet": self._truncate_snippet(content),
                         "score": meta.get("relevance_score", meta.get("vector_score")),
                         "last_validated": meta.get("last_validated"),
+                        "sensitivity": meta.get("sensitivity"),
                     })
 
             # Extract web sources
@@ -89,10 +107,13 @@ class CitationExtractor(BaseTool):
                         "doc_id": "",
                         "chunk_id": "",
                         "source": url,
+                        "url": url,
                         "title": result.get("title", url),
+                        "source_type": "web",
+                        "content_type": result.get("content_type"),
                         "page_no": None,
                         "heading_path": [],
-                        "snippet": (result.get("content", "") or "")[:300],
+                        "snippet": self._truncate_snippet(result.get("content", "") or ""),
                         "score": result.get("score"),
                         "last_validated": None,
                     })
