@@ -41,9 +41,9 @@ app:
       provider: "duckduckgo"
       rerank_enabled: true
       hybrid_enabled: true
-      query_expansion_enabled: true
+      query_expansion_enabled: false
       graph_search_enabled: true
-      hypothetical_answer_enabled: true
+      hypothetical_answer_enabled: false
       web_search_enabled: true
       max_retries: 1 # max retry for query rewrite
       top_k: 5 # for retrieval top n documents, equal to max_documents
@@ -80,7 +80,7 @@ app:
     response_formatter:
       enabled: true
     query_expander:
-      enabled: true
+      enabled: false
     response_grader:
       enabled: true
     web_search:

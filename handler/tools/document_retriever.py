@@ -154,9 +154,12 @@ class DocumentRetriever(BaseTool):
 
             user_context = kwargs.get("user_context")
             with tracer.trace_span("retrieve", {"rag.query.length": len(query), "rag.retrieval.max_k": max_documents}) as retrieve_span:
-                # 1. Query Expansion
-                expanded_queries = self.query_expander.expand_query(query)
-                self.logger.info(f"Expanded queries: {expanded_queries}")
+                # 1. Query Expansion (respects search.query_expansion_enabled in config)
+                if self.config.get_query_config("search.query_expansion_enabled", True):
+                    expanded_queries = self.query_expander.expand_query(query)
+                    self.logger.info(f"Expanded queries: {expanded_queries}")
+                else:
+                    expanded_queries = []
                 all_queries = [query] + (expanded_queries or [])
 
                 self.logger.info(f"Retrieving documents for query: {query}")

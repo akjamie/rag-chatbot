@@ -20,6 +20,8 @@ class QueryExpander:
         return self.run(query)
 
     def run(self, query: str) -> List[str]:
+        if self.config and self.config.get_query_config("search.query_expansion_enabled", True) is False:
+            return []
         try:
             self.logger.info(f"Expanding query: {query}")
             
