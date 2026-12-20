@@ -92,6 +92,7 @@ async def stream_query(
         x_user_id: str = Header(...),
         x_session_id: str = Header(default=None),
         x_request_id: str = Header(default=None),
+        idempotency_key: str = Header(default=None),
         authorization: str | None = Header(default=None)
 ):
     """Stream typed chat completion SSE responses"""
@@ -100,11 +101,26 @@ async def stream_query(
     request_id = x_request_id or get_id()
 
     try:
+        try:
+            vector_store = base_config.get_vector_store()
+        except Exception as vs_exc:
+            logger.warning(f"Vector store unavailable at stream start (lazy fallback): {vs_exc}")
+            vector_store = None
+
         query_handler = QueryHandler(
             llm=base_config.get_model("chatllm"),
-            vector_store=base_config.get_vector_store(),
+            vector_store=vector_store,
             config=base_config
         )
+
+        response_headers = {
+            "X-User-Id": x_user_id or "",
+            "X-Session-Id": session_id,
+            "X-Conversation-Id": session_id,
+            "X-Request-Id": request_id,
+        }
+        if idempotency_key:
+            response_headers["Idempotency-Key"] = idempotency_key
 
         return StreamingResponse(
             query_handler.handle_stream(
@@ -117,11 +133,7 @@ async def stream_query(
                 preferences=request.preferences.model_dump() if request.preferences else None,
             ),
             media_type='text/event-stream',
-            headers={
-                "X-User-Id": x_user_id or "",
-                "X-Session-Id": session_id,
-                "X-Request-Id": request_id
-            }
+            headers=response_headers,
         )
 
     except ValueError as e:

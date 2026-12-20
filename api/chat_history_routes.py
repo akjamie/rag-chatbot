@@ -26,6 +26,10 @@ class Citation(BaseModel):
     chunk_id: Optional[str] = ""
     title: Optional[str] = ""
     source: str
+    url: Optional[str] = None
+    source_type: Optional[str] = None
+    content_type: Optional[str] = None
+    sensitivity: Optional[str] = None
     page_no: Optional[int] = None
     heading_path: List[str] = Field(default_factory=list)
     snippet: Optional[str] = ""
@@ -68,7 +72,12 @@ class LikeRequest(BaseModel):
 
 # Existing endpoint
 @router.get("/histories/{user_id}", response_model=ChatSessionResponse)
-def get_chat_histories(user_id: str):
+def get_chat_histories(
+    user_id: str,
+    x_user_id: Optional[str] = Header(default=None),
+):
+    if x_user_id and x_user_id != user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: user_id mismatch")
     try:
         helper = ConversationHistoryHelper(ConversationHistoryRepository(base_config.get_db_manager()))
         sessions = helper.get_session_list(user_id)

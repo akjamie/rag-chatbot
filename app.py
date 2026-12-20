@@ -10,6 +10,7 @@ from starlette.middleware.cors import CORSMiddleware
 from api.auth import get_auth_config, get_current_user
 from api.chat_history_routes import router as chat_history_router
 from api.chat_routes import router as chat_router
+from api.conversations_v1_routes import router as conversations_v1_router
 from config.common_settings import CommonConfig
 from utils.async_mdc import setup_mdc
 from utils.id_util import get_id
@@ -143,11 +144,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["*"],  # Allow all headers, adjust as needed
-    expose_headers=["X-Session-Id", "X-Request-Id", "X-User-Id"],
+    expose_headers=["X-Session-Id", "X-Conversation-Id", "X-Request-Id", "X-Run-Id", "X-User-Id", "Idempotency-Key"],
 )
 
 app.include_router(chat_history_router, prefix="/chat", dependencies=[Depends(get_current_user)])
 app.include_router(chat_router, prefix="/chat", dependencies=[Depends(get_current_user)])
+app.include_router(conversations_v1_router, dependencies=[Depends(get_current_user)])
 
 
 @app.get("/auth/config")
