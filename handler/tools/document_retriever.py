@@ -1,5 +1,6 @@
 import concurrent.futures
 import re
+import threading
 import traceback
 from typing import Any, Dict, List, Optional
 
@@ -14,6 +15,8 @@ from handler.tools.query_expander import QueryExpander
 from utils.logging_util import logger
 
 _RETRIEVER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+_HYBRID_ENCODER_LOCK = threading.Lock()
+_HYBRID_ENCODER_CACHE: Dict[str, Any] = {}
 
 
 def build_qdrant_acl_filter(user_context: Optional[Dict[str, Any]] = None):
@@ -296,13 +299,18 @@ class DocumentRetriever(BaseTool):
 
     def _get_hybrid_encoder(self):
         encoder = getattr(self, "hybrid_encoder", None)
-        if encoder is None:
+        if encoder is not None:
+            return encoder
+        model_name = self.config.get_query_config("search.hybrid_model", "BAAI/bge-m3")
+        with _HYBRID_ENCODER_LOCK:
+            encoder = _HYBRID_ENCODER_CACHE.get(model_name)
+            if encoder is not None:
+                self.hybrid_encoder = encoder
+                return encoder
+
             from FlagEmbedding import BGEM3FlagModel
             import zlib
 
-            model_name = self.config.get_query_config(
-                "search.hybrid_model", "BAAI/bge-m3"
-            )
             model = BGEM3FlagModel(model_name, use_fp16=True)
 
             class _BGEM3QueryEncoder:
@@ -331,6 +339,7 @@ class DocumentRetriever(BaseTool):
                     }
 
             encoder = _BGEM3QueryEncoder()
+            _HYBRID_ENCODER_CACHE[model_name] = encoder
             self.hybrid_encoder = encoder
         return encoder
 
