@@ -22,11 +22,11 @@ Need orientation? `asdlc status <ID>` (where am I / next command) and `asdlc doc
 ## System status (from the knowledge graph, generated - do not hand-edit)
 
 God nodes (most connected):
-  1. CommonConfig - 77 edges
-  2. QueryHandler - 40 edges
-  3. ReActAgent - 30 edges
-  4. DocumentRetriever - 30 edges
-  5. ConversationHistoryRepository - 29 edges
+  1. CommonConfig - 80 edges
+  2. QueryHandler - 43 edges
+  3. DocumentRetriever - 34 edges
+  4. ReActAgent - 30 edges
+  5. ConversationHistoryRepository - 28 edges
   6. LangGraphRAGAgent - 27 edges
   7. ResponseFormatter - 27 edges
   8. BaseTool - 26 edges

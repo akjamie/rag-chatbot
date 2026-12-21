@@ -1,0 +1,122 @@
+"""V2 conversation, message, run, and summary SQLAlchemy models (expand-contract migration)."""
+
+from datetime import datetime, UTC
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import declarative_base
+
+from utils.id_util import get_id
+
+V2Base = declarative_base()
+
+_JSON_VARIANT = JSON().with_variant(JSONB, "postgresql")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def make_conversation_id() -> str:
+    return f"conv_{get_id()}"
+
+
+def make_message_id() -> str:
+    return f"msg_{get_id()}"
+
+
+def make_run_id() -> str:
+    return f"run_{get_id()}"
+
+
+class Conversation(V2Base):
+    __tablename__ = "conversations"
+
+    id = Column(String(128), primary_key=True)
+    user_id = Column(String(128), nullable=False)
+    title = Column(String(255), nullable=True)
+    status = Column(String(32), nullable=False, default="active")  # active | archived | deleted
+    is_pinned = Column(Boolean, nullable=False, default=False)
+    metadata_json = Column("metadata", _JSON_VARIANT, nullable=True, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("idx_conversations_user_list", "user_id", "status", "is_pinned", "updated_at"),
+    )
+
+
+class Message(V2Base):
+    __tablename__ = "messages"
+
+    id = Column(String(128), primary_key=True)
+    conversation_id = Column(String(128), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    parent_message_id = Column(String(128), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True)
+    role = Column(String(32), nullable=False)  # user | assistant
+    content = Column(Text, nullable=False, default="")
+    status = Column(String(32), nullable=False, default="completed")  # streaming | completed | stopped | failed
+    citations = Column(_JSON_VARIANT, nullable=True, default=list)
+    suggested_questions = Column(_JSON_VARIANT, nullable=True, default=list)
+    trace_summary = Column(_JSON_VARIANT, nullable=True)
+    metadata_json = Column("metadata", _JSON_VARIANT, nullable=True, default=dict)
+    liked = Column(Boolean, nullable=True)
+    feedback_reason = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        Index("idx_messages_conv_created", "conversation_id", "created_at", "id"),
+    )
+
+
+class Run(V2Base):
+    __tablename__ = "runs"
+
+    id = Column(String(128), primary_key=True)  # request_id / run_id
+    user_id = Column(String(128), nullable=False)
+    conversation_id = Column(String(128), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    user_message_id = Column(String(128), ForeignKey("messages.id", ondelete="CASCADE"), nullable=False)
+    assistant_message_id = Column(String(128), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True)
+    idempotency_key = Column(String(255), nullable=True)
+    trace_id = Column(String(128), nullable=True)
+    status = Column(String(32), nullable=False, default="running")  # queued | running | completed | stopped | failed
+    latency_ms = Column(Integer, nullable=True)
+    error_code = Column(String(64), nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_runs_user_idempotency"),
+        Index("idx_runs_conversation", "conversation_id", "created_at"),
+    )
+
+
+class ConversationSummary(V2Base):
+    __tablename__ = "conversation_summaries"
+
+    conversation_id = Column(String(128), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    summary_text = Column(Text, nullable=False, default="")
+    last_summarized_message_id = Column(String(128), nullable=False)
+    summary_token_count = Column(Integer, nullable=False, default=0)
+    version = Column(Integer, nullable=False, default=1)
+    is_stale = Column(Boolean, nullable=False, default=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+def ensure_v2_schema(engine) -> None:
+    """Idempotently create V2 tables without altering legacy conversation_history."""
+    if engine is None:
+        return
+    V2Base.metadata.create_all(bind=engine)

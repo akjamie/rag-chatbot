@@ -148,6 +148,8 @@ class QueryHandler:
         persist: bool = True,
         trace_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         trace_id: Optional[str] = None,
+        token_callback: Optional[Callable[[str], None]] = None,
+        preferences: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Async handler for FastAPI endpoints (offloads sync LLM/DB calls to threadpool)."""
         self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
@@ -180,8 +182,13 @@ class QueryHandler:
                 )
             async def _domain():
                 with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
+                    domain_kwargs: Dict[str, Any] = {"persist": persist}
+                    if token_callback is not None:
+                        domain_kwargs["token_callback"] = token_callback
+                    if preferences is not None:
+                        domain_kwargs["preferences"] = preferences
                     return await self._process_domain_query_async(
-                        user_input, user_id, session_id, request_id, persist=persist
+                        user_input, user_id, session_id, request_id, **domain_kwargs
                     )
 
             return await self._run_with_trace(
@@ -194,7 +201,8 @@ class QueryHandler:
     @staticmethod
     def _format_sse(event: str, data: Any) -> str:
         """Format a named SSE frame with JSON payload."""
-        payload = json.dumps(data, ensure_ascii=False)
+        from conversation.conversation_history_helper import _to_json_safe
+        payload = json.dumps(_to_json_safe(data), ensure_ascii=False)
         return f"event: {event}\ndata: {payload}\n\n"
 
     async def _persist_cancelled_turn(
@@ -228,6 +236,7 @@ class QueryHandler:
         request_id: str,
         is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
         debug: bool = False,
+        preferences: Optional[Dict[str, Any]] = None,
     ):
         """Typed SSE event stream (Phase-0 simulated token chunks) with real task cancellation."""
         persisted = False
@@ -236,15 +245,24 @@ class QueryHandler:
         trace_active = bool(debug) and self._debug_trace_enabled()
         trace_id = request_id or get_id()
         trace_queue: Optional[asyncio.Queue] = asyncio.Queue() if trace_active else None
+        token_queue: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
         trace_callback = None
         if trace_queue is not None:
-            loop = asyncio.get_running_loop()
 
             def trace_callback(frame: Dict[str, Any]) -> None:
                 try:
                     loop.call_soon_threadsafe(trace_queue.put_nowait, frame)
                 except RuntimeError:
                     pass
+
+        def token_callback(delta: str) -> None:
+            if not delta:
+                return
+            try:
+                loop.call_soon_threadsafe(token_queue.put_nowait, delta)
+            except RuntimeError:
+                pass
 
         def drain_trace_frames():
             frames = []
@@ -253,27 +271,51 @@ class QueryHandler:
                     frames.append(trace_queue.get_nowait())
             return frames
 
+        def drain_tokens():
+            chunks = []
+            while not token_queue.empty():
+                chunks.append(token_queue.get_nowait())
+            return chunks
+
+        def status_for_trace_frame(frame: Dict[str, Any]) -> Optional[Dict[str, str]]:
+            node = str(frame.get("node") or frame.get("step") or frame.get("name") or "").lower()
+            phase = str(frame.get("phase") or frame.get("event") or frame.get("status") or "").lower()
+            if phase and phase not in {"start", "running"}:
+                return None
+            if "document_retriever" in node or "retriever" in node:
+                return {"step": "retrieving", "label": "Searching knowledge base..."}
+            if "web_search" in node or "tavily" in node or "duckduckgo" in node:
+                return {"step": "web_search", "label": "Searching the web..."}
+            if "router" in node:
+                return {"step": "routing", "label": "Understanding query..."}
+            if "llm" in node:
+                return {"step": "generating", "label": "Thinking..."}
+            return None
+
         tracer = RAGTracer.from_config(getattr(self, "config", None))
         try:
             with tracer.trace_span("stream", {"request_id": request_id or "", "session_id": session_id or ""}) as stream_span:
-                yield self._format_sse("status", {"step": "routing", "label": "Routing query..."})
+                yield self._format_sse("status", {"step": "routing", "label": "Understanding query..."})
 
                 if is_disconnected and await is_disconnected():
                     await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
                     return
 
-                yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
                 handle_kwargs: Dict[str, Any] = {
                     "user_input": user_input,
                     "user_id": user_id,
                     "session_id": session_id,
                     "request_id": request_id,
                     "persist": False,
+                    "token_callback": token_callback,
+                    "preferences": preferences,
                 }
                 if trace_callback is not None:
                     handle_kwargs["trace_callback"] = trace_callback
                     handle_kwargs["trace_id"] = trace_id
                 task = asyncio.create_task(self.handle_async(**handle_kwargs))
+                recorded_trace_steps = []
+                streamed_live_tokens = False
 
                 while not task.done():
                     if is_disconnected and await is_disconnected():
@@ -287,7 +329,17 @@ class QueryHandler:
                         return
                     done, _ = await asyncio.wait({task}, timeout=0.05)
                     for frame in drain_trace_frames():
+                        recorded_trace_steps.append(frame)
                         yield self._format_sse("trace", frame)
+                        if not streamed_live_tokens:
+                            dyn_status = status_for_trace_frame(frame)
+                            if dyn_status:
+                                yield self._format_sse("status", dyn_status)
+                    for delta in drain_tokens():
+                        if not streamed_live_tokens:
+                            yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
+                            streamed_live_tokens = True
+                        yield self._format_sse("token", {"delta": delta})
                     if done:
                         break
 
@@ -296,32 +348,45 @@ class QueryHandler:
                 for _ in range(3):
                     await asyncio.sleep(0)
                     for frame in drain_trace_frames():
+                        recorded_trace_steps.append(frame)
                         yield self._format_sse("trace", frame)
+                        if not streamed_live_tokens:
+                            dyn_status = status_for_trace_frame(frame)
+                            if dyn_status:
+                                yield self._format_sse("status", dyn_status)
+                    for delta in drain_tokens():
+                        if not streamed_live_tokens:
+                            yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
+                            streamed_live_tokens = True
+                        yield self._format_sse("token", {"delta": delta})
                 result_dict = result.to_dict() if hasattr(result, "to_dict") else result
                 answer = result_dict.get("answer", "") if isinstance(result_dict, dict) else str(result_dict)
                 citations = result_dict.get("citations", []) if isinstance(result_dict, dict) else []
                 suggested_questions = result_dict.get("suggested_questions", []) if isinstance(result_dict, dict) else []
                 turn_metadata = dict(result_dict.get("metadata", {})) if isinstance(result_dict, dict) else {}
+                if recorded_trace_steps:
+                    turn_metadata["trace_steps"] = recorded_trace_steps
                 stream_span.set_attribute("rag.citations.count", len(citations))
                 stream_span.set_attribute("gen_ai.usage.output_tokens", len(answer.split()) if answer else 0)
 
             if citations:
                 yield self._format_sse("citations", {"citations": citations})
 
-            yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
-            streamed_parts = []
-            if answer:
-                chunk_size = 32
-                for idx, i in enumerate(range(0, len(answer), chunk_size)):
-                    if idx % 4 == 0 and is_disconnected and await is_disconnected():
-                        await self._persist_cancelled_turn(
-                            user_id, session_id, request_id, user_input, "".join(streamed_parts)
-                        )
-                        self.logger.info(f"Client disconnected mid-stream, request_id:{request_id}")
-                        return
-                    chunk = answer[i:i + chunk_size]
-                    streamed_parts.append(chunk)
-                    yield self._format_sse("token", {"delta": chunk})
+            if not streamed_live_tokens:
+                yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
+                streamed_parts = []
+                if answer:
+                    chunk_size = 32
+                    for idx, i in enumerate(range(0, len(answer), chunk_size)):
+                        if idx % 4 == 0 and is_disconnected and await is_disconnected():
+                            await self._persist_cancelled_turn(
+                                user_id, session_id, request_id, user_input, "".join(streamed_parts)
+                            )
+                            self.logger.info(f"Client disconnected mid-stream, request_id:{request_id}")
+                            return
+                        chunk = answer[i:i + chunk_size]
+                        streamed_parts.append(chunk)
+                        yield self._format_sse("token", {"delta": chunk})
 
             turn_metadata.setdefault("status", "completed")
             if hasattr(self, "conversation_helper") and self.conversation_helper:
@@ -389,14 +454,26 @@ class QueryHandler:
         session_id: str,
         request_id: str,
         persist: bool = True,
+        token_callback: Optional[Callable[[str], None]] = None,
+        preferences: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Process domain query asynchronously without duplicating history into user_input."""
         use_langgraph = self.config.get_query_config("features.use_langgraph", False) is True
         if use_langgraph:
             agent = self._get_langgraph_agent()
+            result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
         else:
             agent = ReActAgent(self.llm, self.config)
-        result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
+            process_kwargs: Dict[str, Any] = {
+                "user_id": user_id,
+                "session_id": session_id,
+                "request_id": request_id,
+            }
+            if token_callback is not None:
+                process_kwargs["token_callback"] = token_callback
+            if preferences is not None:
+                process_kwargs["preferences"] = preferences
+            result = await agent.process_query(user_input, **process_kwargs)
         response = result.to_dict() if hasattr(result, "to_dict") else result
         if persist:
             answer_text = response.get("answer", "") if isinstance(response, dict) else str(response)

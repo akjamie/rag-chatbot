@@ -1,9 +1,10 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any
 
 from config.common_settings import CommonConfig
 from conversation import ChatSession
-from fastapi import APIRouter, HTTPException, Query, Body, Header
+from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
+from api.auth import AuthUser, get_current_user
 from conversation.conversation_history_helper import ConversationHistoryHelper
 import traceback
 
@@ -12,6 +13,15 @@ from utils.logging_util import logger  # Using the existing logger from the code
 
 router = APIRouter(tags=["chat-history"])
 base_config = CommonConfig()
+
+
+def _enforce_history_owner(path_user_id: str, user: AuthUser, x_user_id: Optional[str] = None) -> None:
+    if user.auth_mode == "oidc":
+        if user.user_id != path_user_id:
+            raise HTTPException(status_code=403, detail="Forbidden: user_id mismatch")
+        return
+    if x_user_id and x_user_id != path_user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: user_id mismatch")
 
 
 # Existing response model
@@ -26,11 +36,24 @@ class Citation(BaseModel):
     chunk_id: Optional[str] = ""
     title: Optional[str] = ""
     source: str
+    url: Optional[str] = None
+    source_type: Optional[str] = None
+    content_type: Optional[str] = None
+    sensitivity: Optional[str] = None
     page_no: Optional[int] = None
     heading_path: List[str] = Field(default_factory=list)
     snippet: Optional[str] = ""
     score: Optional[float] = None
     last_validated: Optional[str] = None
+
+    @field_validator("heading_path", mode="before")
+    @classmethod
+    def _coerce_heading_path(cls, value: Any) -> List[str]:
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            return [value]
+        return list(value)
 
 
 # New response models for session history
@@ -59,7 +82,12 @@ class LikeRequest(BaseModel):
 
 # Existing endpoint
 @router.get("/histories/{user_id}", response_model=ChatSessionResponse)
-def get_chat_histories(user_id: str):
+def get_chat_histories(
+    user_id: str,
+    x_user_id: Optional[str] = Header(default=None),
+    user: AuthUser = Depends(get_current_user),
+):
+    _enforce_history_owner(user_id, user, x_user_id)
     try:
         helper = ConversationHistoryHelper(ConversationHistoryRepository(base_config.get_db_manager()))
         sessions = helper.get_session_list(user_id)
@@ -79,9 +107,9 @@ def get_session_history(
         session_id: str,
         limit: int = Query(default=10, gt=0),
         x_user_id: Optional[str] = Header(default=None),
+        user: AuthUser = Depends(get_current_user),
 ):
-    if x_user_id and x_user_id != user_id:
-        raise HTTPException(status_code=403, detail="Forbidden: user_id mismatch")
+    _enforce_history_owner(user_id, user, x_user_id)
     try:
         helper = ConversationHistoryHelper(ConversationHistoryRepository(base_config.get_db_manager()))
         histories = helper.get_conversation_history(user_id, session_id, limit)
@@ -120,8 +148,11 @@ def update_message_like(
         user_id: str,
         session_id: str,
         request_id: str,
-        like_request: LikeRequest = Body(...)
+        like_request: LikeRequest = Body(...),
+        x_user_id: Optional[str] = Header(default=None),
+        user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_history_owner(user_id, user, x_user_id)
     try:
         helper = ConversationHistoryHelper(ConversationHistoryRepository(base_config.get_db_manager()))
         updated_message = helper.update_message_like(
@@ -165,8 +196,11 @@ def update_message_like(
 @router.delete("/histories/{user_id}/{session_id}")
 def delete_session(
         user_id: str,
-        session_id: str
+        session_id: str,
+        x_user_id: Optional[str] = Header(default=None),
+        user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_history_owner(user_id, user, x_user_id)
     try:
         helper = ConversationHistoryHelper(ConversationHistoryRepository(base_config.get_db_manager()))
         success = helper.delete_session(user_id, session_id)

@@ -1,13 +1,14 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:pg16}
     container_name: rag-chatbot-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpostgrespass}
       POSTGRES_DB: ${POSTGRES_DB:-rag_chatbot}
+      PGDATA: /var/lib/postgresql/data/pgdata
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -86,9 +87,32 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
 
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: rag-keycloak
+    profiles: ["oidc"]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      JAVA_OPTS_APPEND: ${KEYCLOAK_JAVA_OPTS_APPEND:--Dhttp.proxyHost=host.docker.internal -Dhttp.proxyPort=7890 -Dhttps.proxyHost=host.docker.internal -Dhttps.proxyPort=7890 -Dhttp.nonProxyHosts="localhost|127.*|host.docker.internal"}
+      HTTP_PROXY: ${KEYCLOAK_HTTP_PROXY:-http://host.docker.internal:7890}
+      HTTPS_PROXY: ${KEYCLOAK_HTTPS_PROXY:-http://host.docker.internal:7890}
+      NO_PROXY: ${KEYCLOAK_NO_PROXY:-localhost,127.0.0.1,host.docker.internal}
+      KC_SPI_CONNECTIONS_HTTP_CLIENT_DEFAULT_PROXY_MAPPINGS: ${KEYCLOAK_PROXY_MAPPINGS:-.+;http://host.docker.internal:7890}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - keycloak_data:/opt/keycloak/data/h2
+      - ./docker/keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:
   qdrant_data:
   neo4j_data:
   langfuse_postgres_data:
+  keycloak_data:

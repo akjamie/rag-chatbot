@@ -1,5 +1,6 @@
 import concurrent.futures
 import re
+import threading
 import traceback
 from typing import Any, Dict, List, Optional
 
@@ -14,6 +15,8 @@ from handler.tools.query_expander import QueryExpander
 from utils.logging_util import logger
 
 _RETRIEVER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+_HYBRID_ENCODER_LOCK = threading.Lock()
+_HYBRID_ENCODER_CACHE: Dict[str, Any] = {}
 
 
 def build_qdrant_acl_filter(user_context: Optional[Dict[str, Any]] = None):
@@ -63,9 +66,21 @@ class DocumentRetriever(BaseTool):
 
         # Set weights based on reranker type
         if self.rerank_enabled and self.reranker:
-            # Check if using a strong reranker (BGE or similar)
-            reranker_name = str(self.reranker.__class__.__name__).lower()
-            is_strong_reranker = any(name in reranker_name for name in ['bge', 'e5', 'bert'])
+            # Check if using a strong reranker (unwrap RerankerAdapter and check module/qualname/config)
+            backend = getattr(self.reranker, "backend", self.reranker)
+            backend_desc = (
+                f"{backend.__class__.__module__}.{backend.__class__.__qualname__} "
+                f"{getattr(backend, 'model_name_or_path', getattr(backend, 'model_name', ''))}"
+            ).lower()
+            raw_cfg = getattr(config, "config", None)
+            configured_rerank_type = (
+                str(raw_cfg.get("app", {}).get("models", {}).get("rerank", {}).get("type", "") or "").lower()
+                if isinstance(raw_cfg, dict)
+                else ""
+            )
+            is_strong_reranker = configured_rerank_type in ("bge", "qwen3", "jina") or any(
+                name in backend_desc for name in ("flagembedding", "bge", "qwen3", "e5", "bert", "jina")
+            )
 
             # Default weights for strong rerankers (0.7 rerank, 0.3 vector)
             default_rerank_weight = 0.7 if is_strong_reranker else 0.5
@@ -139,9 +154,12 @@ class DocumentRetriever(BaseTool):
 
             user_context = kwargs.get("user_context")
             with tracer.trace_span("retrieve", {"rag.query.length": len(query), "rag.retrieval.max_k": max_documents}) as retrieve_span:
-                # 1. Query Expansion
-                expanded_queries = self.query_expander.expand_query(query)
-                self.logger.info(f"Expanded queries: {expanded_queries}")
+                # 1. Query Expansion (respects search.query_expansion_enabled in config)
+                if self.config.get_query_config("search.query_expansion_enabled", True):
+                    expanded_queries = self.query_expander.expand_query(query)
+                    self.logger.info(f"Expanded queries: {expanded_queries}")
+                else:
+                    expanded_queries = []
                 all_queries = [query] + (expanded_queries or [])
 
                 self.logger.info(f"Retrieving documents for query: {query}")
@@ -284,13 +302,18 @@ class DocumentRetriever(BaseTool):
 
     def _get_hybrid_encoder(self):
         encoder = getattr(self, "hybrid_encoder", None)
-        if encoder is None:
+        if encoder is not None:
+            return encoder
+        model_name = self.config.get_query_config("search.hybrid_model", "BAAI/bge-m3")
+        with _HYBRID_ENCODER_LOCK:
+            encoder = _HYBRID_ENCODER_CACHE.get(model_name)
+            if encoder is not None:
+                self.hybrid_encoder = encoder
+                return encoder
+
             from FlagEmbedding import BGEM3FlagModel
             import zlib
 
-            model_name = self.config.get_query_config(
-                "search.hybrid_model", "BAAI/bge-m3"
-            )
             model = BGEM3FlagModel(model_name, use_fp16=True)
 
             class _BGEM3QueryEncoder:
@@ -319,6 +342,7 @@ class DocumentRetriever(BaseTool):
                     }
 
             encoder = _BGEM3QueryEncoder()
+            _HYBRID_ENCODER_CACHE[model_name] = encoder
             self.hybrid_encoder = encoder
         return encoder
 

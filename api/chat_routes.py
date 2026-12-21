@@ -1,11 +1,12 @@
 import traceback
-from typing import Any, Dict
+from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
+from api.auth import AuthUser, get_current_user
 from config.common_settings import CommonConfig
 from handler.generic_query_handler import QueryHandler
 from utils.id_util import get_id
@@ -15,9 +16,16 @@ router = APIRouter(tags=['chat'])
 base_config = CommonConfig()
 
 
+class UserPreferences(BaseModel):
+    style: Literal["auto", "concise", "detailed", "executive"] = "auto"
+    language: Literal["auto", "en", "zh-CN"] = "auto"
+    format: Literal["auto", "bullets", "table", "steps"] = "auto"
+
+
 class QueryRequest(BaseModel):
     user_input: str
     debug: bool = False
+    preferences: Optional[UserPreferences] = None
 
 
 class QueryResponse(BaseModel):
@@ -29,12 +37,12 @@ class QueryResponse(BaseModel):
 @router.post("/api/chat/query", response_model=QueryResponse)
 async def process_query(
         request: QueryRequest,
-        x_user_id: str = Header(...),
+        user: AuthUser = Depends(get_current_user),
         x_session_id: str = Header(default=None),
         x_request_id: str = Header(default=None),
-        authorization: str | None = Header(default=None)
 ):
     logger.info(f"Received query: {request.user_input}")
+    x_user_id = user.user_id
     session_id = x_session_id or get_id()
     request_id = x_request_id or get_id()
 
@@ -82,22 +90,38 @@ async def process_query(
 async def stream_query(
         request: QueryRequest,
         raw_request: Request,
-        x_user_id: str = Header(...),
+        user: AuthUser = Depends(get_current_user),
         x_session_id: str = Header(default=None),
         x_request_id: str = Header(default=None),
-        authorization: str | None = Header(default=None)
+        idempotency_key: str = Header(default=None),
 ):
     """Stream typed chat completion SSE responses"""
     logger.info(f"Received streaming query: {request.user_input}")
+    x_user_id = user.user_id
     session_id = x_session_id or get_id()
     request_id = x_request_id or get_id()
 
     try:
+        try:
+            vector_store = base_config.get_vector_store()
+        except Exception as vs_exc:
+            logger.warning(f"Vector store unavailable at stream start (lazy fallback): {vs_exc}")
+            vector_store = None
+
         query_handler = QueryHandler(
             llm=base_config.get_model("chatllm"),
-            vector_store=base_config.get_vector_store(),
+            vector_store=vector_store,
             config=base_config
         )
+
+        response_headers = {
+            "X-User-Id": x_user_id or "",
+            "X-Session-Id": session_id,
+            "X-Conversation-Id": session_id,
+            "X-Request-Id": request_id,
+        }
+        if idempotency_key:
+            response_headers["Idempotency-Key"] = idempotency_key
 
         return StreamingResponse(
             query_handler.handle_stream(
@@ -107,13 +131,10 @@ async def stream_query(
                 request_id=request_id,
                 is_disconnected=raw_request.is_disconnected,
                 debug=request.debug,
+                preferences=request.preferences.model_dump() if request.preferences else None,
             ),
             media_type='text/event-stream',
-            headers={
-                "X-User-Id": x_user_id or "",
-                "X-Session-Id": session_id,
-                "X-Request-Id": request_id
-            }
+            headers=response_headers,
         )
 
     except ValueError as e:

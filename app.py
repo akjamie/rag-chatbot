@@ -2,13 +2,15 @@ from contextlib import asynccontextmanager
 import asyncio
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from langchain_core.globals import set_debug
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 
+from api.auth import get_auth_config, get_current_user
 from api.chat_history_routes import router as chat_history_router
 from api.chat_routes import router as chat_router
+from api.conversations_v1_routes import router as conversations_v1_router
 from config.common_settings import CommonConfig
 from utils.async_mdc import setup_mdc
 from utils.id_util import get_id
@@ -142,11 +144,28 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["*"],  # Allow all headers, adjust as needed
-    expose_headers=["X-Session-Id", "X-Request-Id", "X-User-Id"],
+    expose_headers=["X-Session-Id", "X-Conversation-Id", "X-Request-Id", "X-Run-Id", "X-User-Id", "Idempotency-Key"],
 )
 
-app.include_router(chat_history_router, prefix="/chat")
-app.include_router(chat_router, prefix="/chat")
+app.include_router(chat_history_router, prefix="/chat", dependencies=[Depends(get_current_user)])
+app.include_router(chat_router, prefix="/chat", dependencies=[Depends(get_current_user)])
+app.include_router(conversations_v1_router, dependencies=[Depends(get_current_user)])
+
+
+@app.get("/auth/config")
+def auth_config():
+    return get_auth_config()
+
+
+@app.get("/auth/me")
+def auth_me(user=Depends(get_current_user)):
+    return {
+        "user_id": user.user_id,
+        "name": user.name or user.user_id,
+        "email": user.email,
+        "role": user.role,
+        "auth_mode": user.auth_mode,
+    }
 
 
 @app.get("/health")

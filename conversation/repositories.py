@@ -32,6 +32,7 @@ class ConversationHistoryRepository(BaseRepository[ConversationHistory]):
             return self._create_detached_copy(conversation)
 
     def find_by_session(self, user_id: str, session_id: str, limit: int = 5) -> List[ConversationHistory]:
+        """Return the latest `limit` turns in chronological order (oldest -> newest)."""
         with self.db_manager.session() as session:
             results = session.query(ConversationHistory) \
                 .filter_by(
@@ -39,9 +40,10 @@ class ConversationHistoryRepository(BaseRepository[ConversationHistory]):
                     session_id=session_id,
                     is_deleted=False
                 ) \
-                .order_by(ConversationHistory.created_at.asc()) \
+                .order_by(ConversationHistory.created_at.desc(), ConversationHistory.id.desc()) \
                 .limit(limit) \
                 .all()
+            results.reverse()
             return [self._create_detached_copy(result) for result in results]
 
     def find_by_user(self, user_id: str) -> List[ConversationHistory]:
