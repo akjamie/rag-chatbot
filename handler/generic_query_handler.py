@@ -277,16 +277,30 @@ class QueryHandler:
                 chunks.append(token_queue.get_nowait())
             return chunks
 
+        def status_for_trace_frame(frame: Dict[str, Any]) -> Optional[Dict[str, str]]:
+            node = str(frame.get("node") or frame.get("step") or frame.get("name") or "").lower()
+            phase = str(frame.get("phase") or frame.get("event") or frame.get("status") or "").lower()
+            if phase and phase not in {"start", "running"}:
+                return None
+            if "document_retriever" in node or "retriever" in node:
+                return {"step": "retrieving", "label": "Searching knowledge base..."}
+            if "web_search" in node or "tavily" in node or "duckduckgo" in node:
+                return {"step": "web_search", "label": "Searching the web..."}
+            if "router" in node:
+                return {"step": "routing", "label": "Understanding query..."}
+            if "llm" in node:
+                return {"step": "generating", "label": "Thinking..."}
+            return None
+
         tracer = RAGTracer.from_config(getattr(self, "config", None))
         try:
             with tracer.trace_span("stream", {"request_id": request_id or "", "session_id": session_id or ""}) as stream_span:
-                yield self._format_sse("status", {"step": "routing", "label": "Routing query..."})
+                yield self._format_sse("status", {"step": "routing", "label": "Understanding query..."})
 
                 if is_disconnected and await is_disconnected():
                     await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
                     return
 
-                yield self._format_sse("status", {"step": "retrieving", "label": "Searching knowledge sources..."})
                 handle_kwargs: Dict[str, Any] = {
                     "user_input": user_input,
                     "user_id": user_id,
@@ -317,6 +331,10 @@ class QueryHandler:
                     for frame in drain_trace_frames():
                         recorded_trace_steps.append(frame)
                         yield self._format_sse("trace", frame)
+                        if not streamed_live_tokens:
+                            dyn_status = status_for_trace_frame(frame)
+                            if dyn_status:
+                                yield self._format_sse("status", dyn_status)
                     for delta in drain_tokens():
                         if not streamed_live_tokens:
                             yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
@@ -332,6 +350,10 @@ class QueryHandler:
                     for frame in drain_trace_frames():
                         recorded_trace_steps.append(frame)
                         yield self._format_sse("trace", frame)
+                        if not streamed_live_tokens:
+                            dyn_status = status_for_trace_frame(frame)
+                            if dyn_status:
+                                yield self._format_sse("status", dyn_status)
                     for delta in drain_tokens():
                         if not streamed_live_tokens:
                             yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
