@@ -15,40 +15,7 @@
       "path": "/rag-admins"
     }
   ],
-  "users": [
-    {
-      "username": "admin@example.com",
-      "email": "admin@example.com",
-      "emailVerified": true,
-      "firstName": "Admin",
-      "lastName": "User",
-      "enabled": true,
-      "credentials": [
-        {
-          "type": "password",
-          "value": "Admin123!",
-          "temporary": false
-        }
-      ],
-      "groups": ["/rag-admins"]
-    },
-    {
-      "username": "member@example.com",
-      "email": "member@example.com",
-      "emailVerified": true,
-      "firstName": "Member",
-      "lastName": "User",
-      "enabled": true,
-      "credentials": [
-        {
-          "type": "password",
-          "value": "Member123!",
-          "temporary": false
-        }
-      ],
-      "groups": []
-    }
-  ],
+  "users": [],
   "clients": [
     {
       "clientId": "rag-chatbot-ui",

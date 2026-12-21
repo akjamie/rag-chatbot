@@ -7,11 +7,9 @@ cd d:\workbench\sandbox\rag-chatbot\rag-chatbot
 docker compose --profile oidc up -d keycloak
 ```
 
-- Admin Console: `http://127.0.0.1:8080/admin` (`admin` / `admin`)
+- Admin Console: `http://127.0.0.1:8080/admin` (`admin` / `admin`, override with `KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD`)
 - Realm Issuer: `http://127.0.0.1:8080/realms/rag-portal`
-- Pre-seeded least-privilege accounts:
-  - **Admin** (`rag-admins` group -> `role: "admin"`): `admin@example.com` / `Admin123!`
-  - **Member** (default least privilege -> `role: "member"`): `member@example.com` / `Member123!`
+- No default/anonymous app users are seeded (`users: []`). Unauthenticated requests are rejected with `401` in `AUTH_MODE=oidc`. Sign in via Google or GitHub after configuring their Client ID & Secret below.
 
 ## 2. Enable Google Login (OIDC)
 
