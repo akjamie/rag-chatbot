@@ -98,6 +98,7 @@ services:
       HTTP_PROXY: ${KEYCLOAK_HTTP_PROXY:-http://host.docker.internal:7890}
       HTTPS_PROXY: ${KEYCLOAK_HTTPS_PROXY:-http://host.docker.internal:7890}
       NO_PROXY: ${KEYCLOAK_NO_PROXY:-localhost,127.0.0.1,host.docker.internal}
+      KC_SPI_CONNECTIONS_HTTP_CLIENT_DEFAULT_PROXY_MAPPINGS: ${KEYCLOAK_PROXY_MAPPINGS:-.+;http://host.docker.internal:7890}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
