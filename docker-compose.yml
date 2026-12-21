@@ -86,6 +86,20 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
 
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: rag-keycloak
+    profiles: ["oidc"]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./docker/keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:

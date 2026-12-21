@@ -3,8 +3,8 @@
 ## 1. Start Keycloak
 
 ```powershell
-cd d:\workbench\sandbox\rag-chatbot\rag-chatbot\docker\keycloak
-docker compose -f docker-compose.keycloak.yml up -d
+cd d:\workbench\sandbox\rag-chatbot\rag-chatbot
+docker compose --profile oidc up -d keycloak
 ```
 
 - Admin Console: `http://127.0.0.1:8080/admin` (`admin` / `admin`)
