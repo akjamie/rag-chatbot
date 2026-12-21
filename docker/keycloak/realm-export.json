@@ -1,7 +1,7 @@
 {
   "realm": "rag-portal",
   "enabled": true,
-  "displayName": "RAG Knowledge Portal",
+  "displayName": "AI Workspace",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
