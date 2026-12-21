@@ -157,6 +157,17 @@ def auth_config():
     return get_auth_config()
 
 
+@app.get("/auth/me")
+def auth_me(user=Depends(get_current_user)):
+    return {
+        "user_id": user.user_id,
+        "name": user.name or user.user_id,
+        "email": user.email,
+        "role": user.role,
+        "auth_mode": user.auth_mode,
+    }
+
+
 @app.get("/health")
 def health():
     from utils.laya_router import get_all_router_metrics

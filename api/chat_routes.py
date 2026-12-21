@@ -1,11 +1,12 @@
 import traceback
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
+from api.auth import AuthUser, get_current_user
 from config.common_settings import CommonConfig
 from handler.generic_query_handler import QueryHandler
 from utils.id_util import get_id
@@ -36,12 +37,12 @@ class QueryResponse(BaseModel):
 @router.post("/api/chat/query", response_model=QueryResponse)
 async def process_query(
         request: QueryRequest,
-        x_user_id: str = Header(...),
+        user: AuthUser = Depends(get_current_user),
         x_session_id: str = Header(default=None),
         x_request_id: str = Header(default=None),
-        authorization: str | None = Header(default=None)
 ):
     logger.info(f"Received query: {request.user_input}")
+    x_user_id = user.user_id
     session_id = x_session_id or get_id()
     request_id = x_request_id or get_id()
 
@@ -89,14 +90,14 @@ async def process_query(
 async def stream_query(
         request: QueryRequest,
         raw_request: Request,
-        x_user_id: str = Header(...),
+        user: AuthUser = Depends(get_current_user),
         x_session_id: str = Header(default=None),
         x_request_id: str = Header(default=None),
         idempotency_key: str = Header(default=None),
-        authorization: str | None = Header(default=None)
 ):
     """Stream typed chat completion SSE responses"""
     logger.info(f"Received streaming query: {request.user_input}")
+    x_user_id = user.user_id
     session_id = x_session_id or get_id()
     request_id = x_request_id or get_id()
 

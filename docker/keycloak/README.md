@@ -1,0 +1,47 @@
+# Keycloak Local OIDC Setup (Google + GitHub Identity Broker)
+
+## 1. Start Keycloak
+
+```powershell
+cd d:\workbench\sandbox\rag-chatbot\rag-chatbot\docker\keycloak
+docker compose -f docker-compose.keycloak.yml up -d
+```
+
+- Admin Console: `http://127.0.0.1:8080/admin` (`admin` / `admin`)
+- Realm Issuer: `http://127.0.0.1:8080/realms/rag-portal`
+- Pre-seeded least-privilege accounts:
+  - **Admin** (`rag-admins` group -> `role: "admin"`): `admin@example.com` / `Admin123!`
+  - **Member** (default least privilege -> `role: "member"`): `member@example.com` / `Member123!`
+
+## 2. Enable Google Login (OIDC)
+
+1. In Google Cloud Console -> APIs & Services -> Credentials -> Create OAuth 2.0 Client ID (Web application).
+2. Add **Authorized redirect URI**:
+   `http://127.0.0.1:8080/realms/rag-portal/broker/google/endpoint`
+3. In Keycloak Admin (`rag-portal` realm) -> **Identity providers** -> **Google**:
+   - Paste `Client ID` and `Client Secret`
+   - Toggle **Enabled = ON** and Save.
+
+## 3. Enable GitHub Login (OAuth 2.0 bridged to OIDC by Keycloak)
+
+1. In GitHub -> Settings -> Developer settings -> OAuth Apps -> New OAuth App.
+2. Set **Authorization callback URL**:
+   `http://127.0.0.1:8080/realms/rag-portal/broker/github/endpoint`
+3. In Keycloak Admin (`rag-portal` realm) -> **Identity providers** -> **GitHub**:
+   - Paste `Client ID` and `Client Secret`
+   - Toggle **Enabled = ON** and Save.
+
+## 4. Grant Admin Role (Least Privilege)
+
+New Google / GitHub users automatically get **`member`** (read-only KB + chat).
+To grant document upload/delete/metadata privileges, add the user to group **`rag-admins`** in Keycloak Admin -> **Users** -> **Groups**.
+
+## 5. Enable OIDC on Backends (`.env`)
+
+```env
+AUTH_MODE=oidc
+OIDC_ISSUER=http://127.0.0.1:8080/realms/rag-portal
+OIDC_CLIENT_ID=rag-chatbot-ui
+OIDC_AUDIENCE=rag-chatbot-ui,rag-kb-ui
+OIDC_ADMIN_GROUPS=admin,rag-admins
+```
