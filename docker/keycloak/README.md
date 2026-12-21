@@ -43,3 +43,12 @@ OIDC_CLIENT_ID=rag-chatbot-ui
 OIDC_AUDIENCE=rag-chatbot-ui,rag-kb-ui
 OIDC_ADMIN_GROUPS=admin,rag-admins
 ```
+
+## 6. Proxy & Persistence Notes (`docker-compose.yml`)
+
+- **Data persistence**: `/opt/keycloak/data/h2` is mounted to named volume `keycloak_data` so realms, users, and Google/GitHub secrets survive container restarts.
+- **Outbound HTTP proxy (non-TUN environments)**: Keycloak 26's `SimpleHttp` client does not read JVM `-Dhttps.proxyHost` properties. `docker-compose.yml` configures `KC_SPI_CONNECTIONS_HTTP_CLIENT_DEFAULT_PROXY_MAPPINGS=.+;http://host.docker.internal:7890` (override with `KEYCLOAK_PROXY_MAPPINGS`).
+- **GitHub IdP troubleshooting**:
+  - `403 Resource not accessible by integration` on `/user/emails`: use a classic **GitHub OAuth App**, or grant **Account permissions → Email addresses: Read-only** on a GitHub App.
+  - `SSLHandshakeException` on callback: verify your proxy node can reach `github.com:443`.
+- **Realm brand**: `displayName` is set to `AI Workspace`.
