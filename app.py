@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import asyncio
+import os
 import time
 
 from fastapi import Depends, FastAPI, Request
@@ -137,13 +138,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(LoggingContextMiddleware)
 
-# Add CORS middleware
+# Add CORS middleware with env-driven origin allowlist (never combine "*" with credentials)
+_raw_cors = os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173",
+)
+_cors_origins = [origin.strip() for origin in _raw_cors.split(",") if origin.strip()]
+_allow_credentials = "*" not in _cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins, adjust as needed
-    allow_credentials=True,
+    allow_origins=_cors_origins or ["http://localhost:3000"],
+    allow_credentials=_allow_credentials,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allow_headers=["*"],  # Allow all headers, adjust as needed
+    allow_headers=["*"],
     expose_headers=["X-Session-Id", "X-Conversation-Id", "X-Request-Id", "X-Run-Id", "X-User-Id", "Idempotency-Key"],
 )
 
@@ -165,6 +172,8 @@ def auth_me(user=Depends(get_current_user)):
         "email": user.email,
         "role": user.role,
         "auth_mode": user.auth_mode,
+        "groups": list(user.groups),
+        "tenant_id": user.tenant_id,
     }
 
 

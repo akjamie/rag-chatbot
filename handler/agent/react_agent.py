@@ -36,6 +36,8 @@ from handler.utils.llm_message_tracker import LLMMessageTracker, LLMInteraction
 from utils.logging_util import logger
 from handler.tools.base_tool import BaseTool, ToolDescription, ToolArgument
 from handler.trace import emit_trace, elapsed_ms
+from observability.otel_tracer import RAGTracer
+from utils.llm_content import extract_text_content
 
 
 @dataclass
@@ -163,6 +165,8 @@ class ReActAgent:
         self.llm = llm
         self.config = config
         self.logger = logger
+        # Must initialize tracer BEFORE `_convert_to_langchain_tools`, which binds it into tool wrappers.
+        self.tracer = RAGTracer.from_config(self.config)
 
         # Initialize retrieval & search tools exposed to the ReAct loop
         base_tools = [
@@ -208,7 +212,7 @@ class ReActAgent:
             desc = tool.description
             
             # Use the tool's run method directly, wrapped with trace telemetry.
-            tool_func = self._traced_tool(tool.run, desc.name)
+            tool_func = self._traced_tool(tool.run, desc.name, self.tracer)
             async_tool_func = self._traced_async_tool(tool_func)
             
             langchain_tool = Tool(
@@ -226,8 +230,26 @@ class ReActAgent:
         return langchain_tools
 
     @staticmethod
-    def _traced_tool(tool_func, tool_name: str):
-        """Wrap a tool callable so retriever start/end/error trace frames are emitted."""
+    def _summarize_tool_output(result: Any) -> Dict[str, Any]:
+        if isinstance(result, list):
+            items = []
+            for item in result[:5]:
+                if hasattr(item, "metadata"):
+                    items.append(
+                        str(item.metadata.get("title") or item.metadata.get("source") or item.metadata.get("doc_id") or "")[:120]
+                    )
+                elif isinstance(item, dict):
+                    items.append(str(item.get("title") or item.get("url") or item.get("source") or "")[:120])
+                else:
+                    items.append(str(item)[:120])
+            return {"count": len(result), "items": [i for i in items if i]}
+        if isinstance(result, dict):
+            return {k: str(v)[:120] for k, v in list(result.items())[:6]}
+        return {"preview": str(result)[:300]}
+
+    @staticmethod
+    def _traced_tool(tool_func, tool_name: str, tracer: Optional[RAGTracer] = None):
+        """Wrap a tool callable so both SSE trace frames and nested Langfuse spans are emitted."""
 
         def _wrapped(*args, **kwargs):
             # LangChain may hand a validated arguments dict either positionally or
@@ -237,25 +259,35 @@ class ReActAgent:
             start = time.perf_counter()
             trace_input = kwargs if kwargs else {"args": list(args)}
             emit_trace(node="retriever", phase="start", tool=tool_name, input=trace_input)
-            try:
-                result = tool_func(*args, **kwargs)
-            except Exception as exc:
+            active_tracer = tracer or RAGTracer(providers=["none"])
+            obs_type = "retriever" if ("retriever" in tool_name or "search" in tool_name) else "tool"
+            with active_tracer.trace_span(
+                f"tool.{tool_name}",
+                {
+                    "langfuse.observation.type": obs_type,
+                    "langfuse.observation.input": trace_input,
+                },
+            ) as span:
+                try:
+                    result = tool_func(*args, **kwargs)
+                except Exception as exc:
+                    emit_trace(
+                        node="retriever",
+                        phase="error",
+                        tool=tool_name,
+                        output={"error_type": type(exc).__name__, "error_message": str(exc)},
+                        duration_ms=elapsed_ms(start),
+                    )
+                    raise
+                span.set_output(ReActAgent._summarize_tool_output(result))
                 emit_trace(
                     node="retriever",
-                    phase="error",
+                    phase="end",
                     tool=tool_name,
-                    output={"error_type": type(exc).__name__, "error_message": str(exc)},
+                    output=result,
                     duration_ms=elapsed_ms(start),
                 )
-                raise
-            emit_trace(
-                node="retriever",
-                phase="end",
-                tool=tool_name,
-                output=result,
-                duration_ms=elapsed_ms(start),
-            )
-            return result
+                return result
 
         return _wrapped
 
@@ -339,14 +371,23 @@ class ReActAgent:
                             request_id: str,
                             token_callback=None,
                             preferences: Optional[Dict[str, Any]] = None) -> QueryResponse:
+        tracer = getattr(self, "tracer", None) or RAGTracer.from_config(self.config)
         try:
             # Get conversation history off the event loop
-            history = await asyncio.to_thread(
-                self.conversation_helper.get_conversation_history,
-                user_id=user_id,
-                session_id=session_id,
-                limit=5  # Last 5 interactions
-            )
+            with tracer.trace_span(
+                "memory.load_history",
+                {
+                    "langfuse.observation.type": "span",
+                    "langfuse.observation.input": {"session_id": session_id, "limit": 5},
+                },
+            ) as mem_span:
+                history = await asyncio.to_thread(
+                    self.conversation_helper.get_conversation_history,
+                    user_id=user_id,
+                    session_id=session_id,
+                    limit=5  # Last 5 interactions
+                )
+                mem_span.set_output({"count": len(history)})
 
             # Populate memory once (avoiding double-write)
             self.memory.chat_memory.clear()
@@ -369,23 +410,63 @@ class ReActAgent:
             result = None
             if token_callback is not None and hasattr(self.agent_executor, "astream_events"):
                 parser = _FinalAnswerStreamParser(token_callback)
+                llm_step = 0
+                llm_start = None
+                llm_first_token = None
+                llm_chunks: List[str] = []
+                llm_model = getattr(self.llm, "model_name", None) or getattr(self.llm, "model", None) or "unknown"
                 async for ev in self.agent_executor.astream_events({"input": query}, version="v2"):
                     kind = ev.get("event")
                     if kind == "on_chat_model_start":
                         parser.reset()
+                        llm_step += 1
+                        llm_start = time.perf_counter()
+                        llm_first_token = None
+                        llm_chunks = []
                     elif kind == "on_chat_model_stream":
+                        # Normalize both plain str and multi-block content lists (Qwen/Gemini)
+                        # before feeding `_FinalAnswerStreamParser`, otherwise list chunks are dropped.
                         chunk = ev.get("data", {}).get("chunk")
-                        content = getattr(chunk, "content", "") if chunk is not None else ""
-                        if isinstance(content, str) and content:
+                        content = extract_text_content(chunk) if chunk is not None else ""
+                        if content:
+                            if llm_first_token is None and llm_start is not None:
+                                llm_first_token = round((time.perf_counter() - llm_start) * 1000.0, 2)
+                            llm_chunks.append(content)
                             parser.feed(content)
+                    elif kind == "on_chat_model_end":
+                        out_msg = ev.get("data", {}).get("output")
+                        usage_meta = getattr(out_msg, "usage_metadata", None) or {}
+                        resp_meta = getattr(out_msg, "response_metadata", None) or {}
+                        tok_usage = resp_meta.get("token_usage") or {}
+                        in_tok = usage_meta.get("input_tokens") or tok_usage.get("prompt_tokens")
+                        out_tok = usage_meta.get("output_tokens") or tok_usage.get("completion_tokens")
+                        full_text = "".join(llm_chunks) or getattr(out_msg, "content", "")
+                        attrs: Dict[str, Any] = {
+                            "langfuse.observation.type": "generation",
+                            "gen_ai.request.model": llm_model,
+                            "langfuse.observation.output": full_text,
+                        }
+                        if llm_first_token is not None:
+                            attrs["rag.llm.ttft_ms"] = llm_first_token
+                        if in_tok is not None:
+                            attrs["gen_ai.usage.input_tokens"] = int(in_tok)
+                        if out_tok is not None:
+                            attrs["gen_ai.usage.output_tokens"] = int(out_tok)
+                        with tracer.trace_span(f"llm.step_{llm_step}", attrs):
+                            pass
                     elif kind == "on_chain_end" and ev.get("name") == "AgentExecutor":
                         out = ev.get("data", {}).get("output")
                         if isinstance(out, dict) and "output" in out:
                             result = out
             if result is None:
-                result = await self.agent_executor.ainvoke({
-                    "input": query
-                })
+                with tracer.trace_span(
+                    "react.invoke",
+                    {"langfuse.observation.type": "agent", "langfuse.observation.input": query},
+                ) as inv_span:
+                    result = await self.agent_executor.ainvoke({
+                        "input": query
+                    })
+                    inv_span.set_output(result.get("output", ""))
 
             # Schedule async non-blocking critic scoring (never rewrites answer)
             if self.config.get_query_config("features.async_critic", True):
@@ -459,19 +540,28 @@ class ReActAgent:
 
     async def _run_async_critic(self, query: str, answer: str, steps: List[tuple]) -> None:
         """Run ResponseCritic asynchronously off the event loop for scoring/logging only."""
+        tracer = getattr(self, "tracer", None) or RAGTracer.from_config(self.config)
         try:
             docs = []
             for step in steps:
                 if isinstance(step[1], list):
                     docs.extend(step[1])
-            feedback = await asyncio.to_thread(
-                self.response_critic._critique_response,
-                user_input=query,
-                response=answer,
-                context={"documents": docs}
-            )
-            if feedback:
-                self.logger.info(f"Async critic feedback: {feedback}")
+            with tracer.trace_span(
+                "critic.grade",
+                {
+                    "langfuse.observation.type": "evaluator",
+                    "langfuse.observation.input": {"query": query, "answer_preview": (answer or "")[:400]},
+                },
+            ) as critic_span:
+                feedback = await asyncio.to_thread(
+                    self.response_critic._critique_response,
+                    user_input=query,
+                    response=answer,
+                    context={"documents": docs}
+                )
+                critic_span.set_output({"feedback_count": len(feedback or []), "feedback": (feedback or [])[:5]})
+                if feedback:
+                    self.logger.info(f"Async critic feedback: {feedback}")
         except Exception as e:
             self.logger.warning(f"Async critic skipped: {str(e)}")
 
@@ -503,11 +593,20 @@ class ReActAgent:
                 elif item.get("tool") == "tavily_web_search" and isinstance(out, list):
                     web_results.extend(out)
 
+            tracer = getattr(self, "tracer", None) or RAGTracer.from_config(self.config)
             citations = []
             if self.citation_extractor and (retrieved_docs or web_results):
-                citations = self.citation_extractor.run(
-                    CitationContext(documents=retrieved_docs, web_results=web_results)
-                )
+                with tracer.trace_span(
+                    "citations.extract",
+                    {
+                        "langfuse.observation.type": "span",
+                        "langfuse.observation.input": {"doc_count": len(retrieved_docs), "web_count": len(web_results)},
+                    },
+                ) as cite_span:
+                    citations = self.citation_extractor.run(
+                        CitationContext(documents=retrieved_docs, web_results=web_results)
+                    )
+                    cite_span.set_output({"count": len(citations or []), "sources": [c.get("title") or c.get("source") for c in (citations or [])[:5]]})
 
             suggested_questions = []
             qgen = self.question_generator
@@ -518,14 +617,19 @@ class ReActAgent:
             )
             if qgen and qgen_enabled:
                 try:
-                    suggested_questions = self.question_generator.run(
-                        QuestionContext(
-                            original_query=query,
-                            answer_content=result["output"],
-                            sources=citations or tool_outputs,
-                            metadata={"execution_steps": steps}
+                    with tracer.trace_span(
+                        "suggested_questions.generate",
+                        {"langfuse.observation.type": "generation", "langfuse.observation.input": query},
+                    ) as sq_span:
+                        suggested_questions = self.question_generator.run(
+                            QuestionContext(
+                                original_query=query,
+                                answer_content=result["output"],
+                                sources=citations or tool_outputs,
+                                metadata={"execution_steps": steps}
+                            )
                         )
-                    )
+                        sq_span.set_output(suggested_questions)
                 except Exception as sq_err:
                     self.logger.warning(f"SuggestedQuestionsGenerator skipped: {sq_err}")
 

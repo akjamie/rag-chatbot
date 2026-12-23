@@ -19,11 +19,35 @@ class AuthUser:
     auth_mode: str
     email: Optional[str] = None
     name: Optional[str] = None
+    groups: tuple[str, ...] = ()
+    tenant_id: Optional[str] = None
+
+    def to_user_context(self) -> Dict[str, Any]:
+        """Build least-privilege retrieval context propagated to all RAG stores.
+
+        Always includes `"public"` so unprivileged users can still read public corpus docs
+        while `MatchAny` / Neo4j ACL filters block restricted groups by default.
+        """
+        acl_groups = list(dict.fromkeys(["public", *self.groups])) if self.groups else ["public"]
+        ctx: Dict[str, Any] = {
+            "user_id": self.user_id,
+            "role": self.role,
+            "acl_groups": acl_groups,
+        }
+        if self.tenant_id:
+            ctx["tenant_id"] = self.tenant_id
+        return ctx
 
 
 def get_auth_mode() -> str:
-    mode = os.getenv("AUTH_MODE", "demo").strip().lower()
-    return mode if mode in {"demo", "oidc"} else "demo"
+    """Resolve auth mode, defaulting to 'oidc' and failing closed on invalid values."""
+    raw = os.getenv("AUTH_MODE", "oidc").strip().lower()
+    if raw in {"demo", "oidc"}:
+        return raw
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=f"Invalid AUTH_MODE configuration: {raw!r}. Expected 'demo' or 'oidc'.",
+    )
 
 
 def _admin_groups() -> set[str]:
@@ -80,17 +104,22 @@ def get_auth_config() -> Dict[str, Any]:
     }
 
 
-def _extract_role_from_claims(claims: Dict[str, Any]) -> str:
+def _extract_groups_from_claims(claims: Dict[str, Any]) -> tuple[str, ...]:
     candidates: List[str] = []
     for key in ("groups", "roles"):
         val = claims.get(key)
         if isinstance(val, list):
-            candidates.extend(str(v).lower() for v in val)
-        elif isinstance(val, str):
-            candidates.append(val.lower())
+            candidates.extend(str(v).strip().lower() for v in val if str(v).strip())
+        elif isinstance(val, str) and val.strip():
+            candidates.append(val.strip().lower())
     realm_access = claims.get("realm_access")
     if isinstance(realm_access, dict) and isinstance(realm_access.get("roles"), list):
-        candidates.extend(str(v).lower() for v in realm_access["roles"])
+        candidates.extend(str(v).strip().lower() for v in realm_access["roles"] if str(v).strip())
+    return tuple(dict.fromkeys(candidates))
+
+
+def _extract_role_from_claims(claims: Dict[str, Any]) -> str:
+    candidates = list(_extract_groups_from_claims(claims))
     if claims.get("role"):
         candidates.append(str(claims["role"]).lower())
 
@@ -105,9 +134,10 @@ def get_current_user(
     mode = get_auth_mode()
     if mode == "demo":
         uid = (x_user_id or "demo-user").strip() or "demo-user"
-        raw_role = (x_user_role or "admin").strip().lower()
+        raw_role = (x_user_role or "member").strip().lower()
         role = raw_role if raw_role in {"admin", "member"} else "member"
-        return AuthUser(user_id=uid, role=role, auth_mode="demo")
+        groups = ("public", "demo-admins") if role == "admin" else ("public",)
+        return AuthUser(user_id=uid, role=role, auth_mode="demo", groups=groups)
 
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
@@ -160,6 +190,8 @@ def get_current_user(
             detail="OIDC token missing sub claim.",
         )
     role = _extract_role_from_claims(claims)
+    groups = _extract_groups_from_claims(claims)
+    tenant_id = claims.get("tenant_id") or claims.get("org_id")
     display_name = claims.get("name") or claims.get("preferred_username") or claims.get("email") or uid
     return AuthUser(
         user_id=uid,
@@ -167,6 +199,8 @@ def get_current_user(
         auth_mode="oidc",
         email=claims.get("email"),
         name=display_name,
+        groups=groups,
+        tenant_id=str(tenant_id) if tenant_id else None,
     )
 
 

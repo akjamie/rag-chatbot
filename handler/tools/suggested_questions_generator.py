@@ -97,6 +97,13 @@ class SuggestedQuestionsGenerator(BaseTool):
             
             # Generate prompt using template
             prompt = self.prompt_template.format(**prompt_vars)
+            # Enforce output language matching user preference (or answer language when auto)
+            pref_lang = str((context.metadata or {}).get("language") or "auto").strip()
+            answer_is_zh = any("\u4e00" <= ch <= "\u9fff" for ch in (context.answer_content or ""))
+            if pref_lang == "zh-CN" or (pref_lang == "auto" and answer_is_zh):
+                prompt += "\n\nIMPORTANT: Write ALL follow-up questions in Simplified Chinese (简体中文) ONLY. No preamble."
+            elif pref_lang == "en":
+                prompt += "\n\nIMPORTANT: Write ALL follow-up questions in English ONLY. No preamble."
             response = extract_text_content(self.llm.invoke([HumanMessage(content=prompt)]))
             
             questions = self._process_questions(
@@ -137,35 +144,42 @@ class SuggestedQuestionsGenerator(BaseTool):
         )
         
     def _process_questions(self, raw_questions: List[str], context: QuestionContext) -> List[str]:
-        """Process and filter generated questions for quality and relevance"""
+        """Process and filter generated questions for quality and relevance."""
         processed_questions = []
         seen_concepts = set()
-        
+
         for question in raw_questions:
-            # Clean up the question
             question = self._clean_question(question)
-            
+            # Drop LLM preamble lines (e.g. "Here are 3 follow-up questions:") and non-questions
+            if not question or question.endswith(":") or question.endswith("："):
+                continue
+            if re.match(r"^(here are|sure|certainly|below are|以下|如下)\b", question, re.IGNORECASE):
+                continue
+            if "?" not in question and "？" not in question:
+                continue
+
             # Extract main concepts to check for duplicates
             main_concepts = self._extract_main_concepts(question)
-            
+
             # Check if question is novel enough
             if not any(concept in seen_concepts for concept in main_concepts):
                 seen_concepts.update(main_concepts)
                 processed_questions.append(question)
-                
+
         return processed_questions
 
     def _clean_question(self, question: str) -> str:
         """Clean and format a question"""
-        # Remove question numbering
-        question = re.sub(r'^\d+\.\s*', '', question)
-        
+        # Remove markdown bullets and question numbering (e.g. "- ", "* ", "1. ", "1) ")
+        question = re.sub(r'^[-*•]\s*', '', question.strip())
+        question = re.sub(r'^\d+[.)、]\s*', '', question)
+
         # Remove redundant question starters
         question = re.sub(r'^(Please tell me|Can you|I want to know|Tell me|I would like to know)\s+', '', question)
-        
+
         # Convert indirect questions to direct ones
         question = re.sub(r'^I wonder\s+', '', question)
-        
+
         return question.strip()
         
     def _extract_main_concepts(self, question: str) -> set:

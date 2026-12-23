@@ -1,4 +1,5 @@
 import os
+import threading
 from pathlib import Path
 from typing import Any, Dict, Union
 from functools import lru_cache
@@ -7,6 +8,16 @@ import yaml
 from spacy.language import Language
 from utils.logger_init import logger
 from utils.async_mdc import setup_mdc
+
+# Process-wide thread-safe caches for heavy offline models and drivers.
+# Module-level (not `@lru_cache` on methods) because `CommonConfig` may be instantiated
+# multiple times across routes/handlers, and reloading these costs 5–20s per request.
+_MODEL_CACHE_LOCK = threading.Lock()
+_EMBEDDING_MODEL_CACHE: Dict[str, Any] = {}
+_RERANK_MODEL_CACHE: Dict[tuple, Any] = {}
+_TOKENIZER_CACHE: Dict[str, Any] = {}
+_GRAPH_STORE_CACHE: Dict[tuple, Any] = {}
+_SPACY_CACHE: Dict[str, Any] = {}
 
 # Get the absolute path of the current file
 CURRENT_FILE_PATH = os.path.abspath(__file__)
@@ -87,8 +98,18 @@ class CommonConfig:
         self.logger.info(f"Embedding model: {self.config['app']['models']['embedding']}")
 
         if self.config["app"]["models"]["embedding"].get("type") == "huggingface":
-            from langchain_huggingface import HuggingFaceEmbeddings
-            return HuggingFaceEmbeddings(model_name=self.config["app"]["models"]["embedding"].get("model"))
+            model_name = self.config["app"]["models"]["embedding"].get("model")
+            cached = _EMBEDDING_MODEL_CACHE.get(model_name)
+            if cached is not None:
+                return cached
+            with _MODEL_CACHE_LOCK:
+                cached = _EMBEDDING_MODEL_CACHE.get(model_name)
+                if cached is not None:
+                    return cached
+                from langchain_huggingface import HuggingFaceEmbeddings
+                instance = HuggingFaceEmbeddings(model_name=model_name)
+                _EMBEDDING_MODEL_CACHE[model_name] = instance
+                return instance
 
         raise RuntimeError("Not found the embedding model type")
 
@@ -129,43 +150,61 @@ class CommonConfig:
     def _get_rerank_model(self):
         self.check_config(self.config, ["app", "models", "rerank", "type"], "rerank model is not found")
         self.logger.info(f"rerank model:{self.config['app']['models']['rerank']}")
-        from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
 
         model_type = self.config["app"]["models"]["rerank"].get("type")
         model_name = self.config["app"]["models"]["rerank"].get("model")
+        cache_key = (model_type, model_name)
+        cached = _RERANK_MODEL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
-        if model_type == "cross-encoder" and model_name is not None:
-            import torch
-            from sentence_transformers import CrossEncoder
-            return CrossEncoder(model_name, max_length=1024, activation_fn=torch.nn.Sigmoid())
+        with _MODEL_CACHE_LOCK:
+            cached = _RERANK_MODEL_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
 
-        if model_type == "qwen3":
-            resolved_name = model_name or "Qwen/Qwen3-Reranker-0.6B"
-            return RerankerAdapter(Qwen3CausalLMReranker(resolved_name))
+            from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
 
-        if model_type == "jina" and model_name is not None:
-            import torch
-            from sentence_transformers import CrossEncoder
+            if model_type == "cross-encoder" and model_name is not None:
+                import torch
+                from sentence_transformers import CrossEncoder
+                instance = CrossEncoder(model_name, max_length=1024, activation_fn=torch.nn.Sigmoid())
+            elif model_type == "qwen3":
+                resolved_name = model_name or "Qwen/Qwen3-Reranker-0.6B"
+                instance = RerankerAdapter(Qwen3CausalLMReranker(resolved_name))
+            elif model_type == "jina" and model_name is not None:
+                import torch
+                from sentence_transformers import CrossEncoder
+                backend = CrossEncoder(model_name, trust_remote_code=True, activation_fn=torch.nn.Sigmoid())
+                instance = RerankerAdapter(backend)
+            elif model_type == "bge":
+                from FlagEmbedding import FlagReranker
+                resolved_name = model_name or "BAAI/bge-reranker-v2-m3"
+                instance = RerankerAdapter(FlagReranker(resolved_name, use_fp16=True, normalize=True))
+            else:
+                raise ValueError(f"Unsupported rerank model type: {model_type}")
 
-            backend = CrossEncoder(model_name, trust_remote_code=True, activation_fn=torch.nn.Sigmoid())
-            return RerankerAdapter(backend)
-
-        if model_type == "bge":
-            from FlagEmbedding import FlagReranker
-            resolved_name = model_name or "BAAI/bge-reranker-v2-m3"
-            return RerankerAdapter(FlagReranker(resolved_name, use_fp16=True, normalize=True))
-
-        raise ValueError(f"Unsupported rerank model type: {model_type}")
+            _RERANK_MODEL_CACHE[cache_key] = instance
+            return instance
 
     def get_tokenizer(self):
-        """Get tokenizer by configured embedding model name."""
+        """Get cached tokenizer by configured embedding model name."""
         model_name = (
             self.config.get("app", {}).get("models", {}).get("embedding", {}).get("model")
             or "BAAI/bge-m3"
         )
-        self.logger.info(f"Get tokenizer by model name: {model_name}")
-        from transformers import AutoTokenizer
-        return AutoTokenizer.from_pretrained(model_name)
+        cached = _TOKENIZER_CACHE.get(model_name)
+        if cached is not None:
+            return cached
+        with _MODEL_CACHE_LOCK:
+            cached = _TOKENIZER_CACHE.get(model_name)
+            if cached is not None:
+                return cached
+            self.logger.info(f"Get tokenizer by model name: {model_name}")
+            from transformers import AutoTokenizer
+            tok = AutoTokenizer.from_pretrained(model_name)
+            _TOKENIZER_CACHE[model_name] = tok
+            return tok
     def get_router_config(self) -> Dict[str, Any]:
         """Get System 1 router configuration (fails closed to disabled when omitted; honors ROUTER_ENABLED kill switch)."""
         router_cfg = self.config.get("app", {}).get("models", {}).get("router", {}) or {}
@@ -373,9 +412,8 @@ class CommonConfig:
         else:
             raise RuntimeError("Not found the vector store type")
 
-    @lru_cache(maxsize=1)
     def get_graph_store(self):
-        """Get Neo4j graph store"""
+        """Get process-wide cached Neo4j graph store driver."""
         try:
             if not self.config["app"]["embedding"]["graph_store"].get("enabled", False):
                 self.logger.info("Graph store is disabled")
@@ -389,35 +427,53 @@ class CommonConfig:
                 self.logger.error("Missing Neo4j credentials in environment variables")
                 return None
 
-            from neo4j import GraphDatabase
-            driver = GraphDatabase.driver(uri, auth=(username, password))
+            cache_key = (uri, username)
+            cached = _GRAPH_STORE_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
 
-            # Test the connection
-            try:
-                driver.verify_connectivity()
-                self.logger.info("Successfully connected to Neo4j")
-                return driver
-            except Exception as e:
-                self.logger.error(f"Failed to connect to Neo4j: {str(e)}")
-                if driver:
-                    driver.close()
-                return None
+            with _MODEL_CACHE_LOCK:
+                cached = _GRAPH_STORE_CACHE.get(cache_key)
+                if cached is not None:
+                    return cached
+
+                from neo4j import GraphDatabase
+                # Fail fast (5s) instead of hanging the request thread when Neo4j is unhealthy/restarting.
+                driver = GraphDatabase.driver(uri, auth=(username, password), connection_timeout=5.0)
+                try:
+                    driver.verify_connectivity()
+                    self.logger.info("Successfully connected to Neo4j")
+                    _GRAPH_STORE_CACHE[cache_key] = driver
+                    return driver
+                except Exception as e:
+                    self.logger.error(f"Failed to connect to Neo4j: {str(e)}")
+                    if driver:
+                        driver.close()
+                    return None
 
         except Exception as e:
             self.logger.error(f"Failed to initialize graph store: {str(e)}")
             return None
 
     def get_nlp_spacy(self) -> Language:
-        """Get NLP model"""
-        import spacy
-
-        # Load spaCy model from local path
-        model_path = Path(os.path.join(BASE_DIR, "../models/spacy/en_core_web_md"))
-        if not model_path.exists():
-            raise RuntimeError(
-                "spaCy model not found. Please run scripts/download_spacy_model.py first"
-            )
-        return spacy.load(str(model_path))
+        """Get process-wide cached spaCy NLP model."""
+        model_path = str(Path(os.path.join(BASE_DIR, "../models/spacy/en_core_web_md")))
+        cached = _SPACY_CACHE.get(model_path)
+        if cached is not None:
+            return cached
+        with _MODEL_CACHE_LOCK:
+            cached = _SPACY_CACHE.get(model_path)
+            if cached is not None:
+                return cached
+            model_dir = Path(model_path)
+            if not model_dir.exists():
+                raise RuntimeError(
+                    "spaCy model not found. Please run scripts/download_spacy_model.py first"
+                )
+            import spacy
+            nlp = spacy.load(str(model_dir))
+            _SPACY_CACHE[model_path] = nlp
+            return nlp
 
     def setup_proxy(self):
         """Setup proxy configuration"""

@@ -1,3 +1,4 @@
+import threading
 import traceback
 from typing import Any, Dict, Literal, Optional
 
@@ -14,6 +15,23 @@ from utils.logging_util import logger
 
 router = APIRouter(tags=['chat'])
 base_config = CommonConfig()
+_handler_lock = threading.Lock()
+_cached_handler: Optional[QueryHandler] = None
+
+
+def _get_query_handler(vector_store: Any = None) -> QueryHandler:
+    """Reuse a shared QueryHandler instance so prompts, tracer, and LangGraph state persist."""
+    global _cached_handler
+    if _cached_handler is not None and (vector_store is None or _cached_handler.vector_store is vector_store):
+        return _cached_handler
+    with _handler_lock:
+        if _cached_handler is None or (vector_store is not None and _cached_handler.vector_store is not vector_store):
+            _cached_handler = QueryHandler(
+                llm=base_config.get_model("chatllm"),
+                vector_store=vector_store,
+                config=base_config,
+            )
+        return _cached_handler
 
 
 class UserPreferences(BaseModel):
@@ -47,16 +65,13 @@ async def process_query(
     request_id = x_request_id or get_id()
 
     try:
-        query_handler = QueryHandler(
-            llm=base_config.get_model("chatllm"),
-            vector_store=base_config.get_vector_store(),
-            config=base_config
-        )
+        query_handler = _get_query_handler(vector_store=base_config.get_vector_store())
         result = await query_handler.handle_async(
             user_input=request.user_input,
             user_id=x_user_id,
             session_id=session_id,
-            request_id=request_id
+            request_id=request_id,
+            user_context=user.to_user_context(),
         )
 
         result_data = result.to_dict() if hasattr(result, "to_dict") else result
@@ -108,17 +123,17 @@ async def stream_query(
             logger.warning(f"Vector store unavailable at stream start (lazy fallback): {vs_exc}")
             vector_store = None
 
-        query_handler = QueryHandler(
-            llm=base_config.get_model("chatllm"),
-            vector_store=vector_store,
-            config=base_config
-        )
+        query_handler = _get_query_handler(vector_store=vector_store)
 
+        # Enterprise-proxy-safe SSE headers: disable Nginx/WAF buffering so tokens flush immediately.
         response_headers = {
             "X-User-Id": x_user_id or "",
             "X-Session-Id": session_id,
             "X-Conversation-Id": session_id,
             "X-Request-Id": request_id,
+            "X-Accel-Buffering": "no",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
         }
         if idempotency_key:
             response_headers["Idempotency-Key"] = idempotency_key
@@ -130,8 +145,9 @@ async def stream_query(
                 session_id=session_id,
                 request_id=request_id,
                 is_disconnected=raw_request.is_disconnected,
-                debug=request.debug,
+                debug=bool(request.debug) and (user.role == "admin"),
                 preferences=request.preferences.model_dump() if request.preferences else None,
+                user_context=user.to_user_context(),
             ),
             media_type='text/event-stream',
             headers=response_headers,

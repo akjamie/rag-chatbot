@@ -1,7 +1,7 @@
 import os
 import traceback
 import re
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 from langchain_core.documents import Document
 from neo4j import GraphDatabase
@@ -26,33 +26,56 @@ class GraphStoreHelper:
             return
         self.nlp = self.config.get_nlp_spacy()
 
-    def find_related_chunks(self, query: str, k: int = 3) -> List[Document]:
-        """Enhanced graph search with fuzzy matching and scoring"""
+    def ensure_indexes(self) -> None:
+        """Create idempotent Neo4j indexes to avoid full node scans during graph retrieval."""
+        if not self.driver:
+            return
+        with self.driver.session() as session:
+            session.run("CREATE INDEX doc_id_idx IF NOT EXISTS FOR (d:Document) ON (d.doc_id)")
+            session.run("CREATE INDEX chunk_id_idx IF NOT EXISTS FOR (c:Chunk) ON (c.id)")
+            session.run("CREATE INDEX entity_norm_idx IF NOT EXISTS FOR (e:Entity) ON (e.normalized_name)")
+
+    def find_related_chunks(
+        self,
+        query: str,
+        k: int = 3,
+        user_context: Optional[Dict[str, Any]] = None,
+    ) -> List[Document]:
+        """Enhanced graph search with fuzzy matching, scoring, and optional fail-closed ACL filtering."""
         try:
             entities = self._extract_entities(query)
             if not entities:
                 self.logger.warning(f"No entities extracted from query: {query}")
                 return []
 
+            ctx = user_context or {}
+            # Enforce fail-closed ACL when caller specifies `acl_groups` (including empty list).
+            enforce_acl = "acl_groups" in ctx and ctx["acl_groups"] is not None
+            acl_groups = [str(g) for g in (ctx.get("acl_groups") or []) if str(g).strip()] if enforce_acl else []
+
             self.logger.debug(f"Using entities for search: {entities}")
 
             with self.driver.session() as session:
                 result = session.run("""
-                    // Match entities with fuzzy matching
+                    // Match entities with fuzzy matching on normalized_name
                     MATCH (e:Entity)
                     WHERE any(entity IN $entities WHERE 
                         e.normalized_name CONTAINS entity.normalized_text OR
                         entity.normalized_text CONTAINS e.normalized_name OR
-                        e.name = entity.text)
+                        e.normalized_name = entity.normalized_text)
 
-                    // Find connected chunks and documents using doc_id as primary key
+                    // Find connected chunks and active authorized documents using doc_id as primary key
                     MATCH (e)<-[m:MENTIONS]-(c:Chunk)<-[:HAS_CHUNK]-(d:Document)
                     WHERE NOT EXISTS((d)<-[:REPLACES]-())
+                      AND ($enforce_acl = false OR (
+                          COALESCE(d.status, 'INDEXED') = 'INDEXED'
+                          AND any(g IN $acl_groups WHERE g IN COALESCE(d.acl_groups, []))
+                      ))
 
                     // Calculate relevance score
                     WITH c, d, e, m,
                          sum(CASE 
-                             WHEN e.name IN $exact_names THEN 2 * m.count
+                             WHEN e.normalized_name IN $exact_normalized THEN 2 * m.count
                              ELSE m.count 
                          END) as relevance_score,
                          collect(DISTINCT {
@@ -75,6 +98,8 @@ class GraphStoreHelper:
                         d.doc_id as doc_id,
                         d.source as source,
                         d.source_type as source_type,
+                        COALESCE(d.acl_groups, []) as acl_groups,
+                        COALESCE(d.status, 'INDEXED') as status,
                         relevance_score as graph_score,
                         entity_matches
                 """, {
@@ -82,7 +107,9 @@ class GraphStoreHelper:
                         "text": e["text"],
                         "normalized_text": e["normalized_text"]
                     } for e in entities],
-                    "exact_names": [e["text"] for e in entities],
+                    "exact_normalized": [e["normalized_text"] for e in entities],
+                    "enforce_acl": enforce_acl,
+                    "acl_groups": acl_groups,
                     "k": k
                 })
 
@@ -92,6 +119,8 @@ class GraphStoreHelper:
                         "doc_id": record["doc_id"],  # Primary identifier
                         "source": record["source"],
                         "source_type": record["source_type"],
+                        "acl_groups": record["acl_groups"],
+                        "status": record["status"],
                         "graph_score": record["graph_score"],
                         "entity_matches": record["entity_matches"],
                         "retrieval_type": "graph"
@@ -220,39 +249,42 @@ class GraphStoreHelper:
                                             if k not in ['source', 'source_type', 'checksum']}
                 })
 
-                # Process chunks and entities
+                # Batch create chunks in a single round-trip
+                chunk_payloads = [
+                    {
+                        "chunk_id": f"{doc_id}:chunk_{i}",
+                        "content": chunk.page_content,
+                        "position": i,
+                        "token_count": len(chunk.page_content.split()),
+                    }
+                    for i, chunk in enumerate(chunks)
+                ]
+                if chunk_payloads:
+                    session.run("""
+                        MATCH (d:Document {doc_id: $doc_id})
+                        UNWIND $chunks AS ch
+                        MERGE (c:Chunk {id: ch.chunk_id})
+                        ON CREATE SET
+                            c.content = ch.content,
+                            c.position = ch.position,
+                            c.token_count = ch.token_count,
+                            c.created_at = datetime()
+                        MERGE (d)-[:HAS_CHUNK {position: ch.position}]->(c)
+                    """, {"doc_id": doc_id, "chunks": chunk_payloads})
+
+                # Extract & merge entities using normalized_name to prevent case-split duplicates
                 for i, chunk in enumerate(chunks):
                     chunk_id = f"{doc_id}:chunk_{i}"
                     entities = self._extract_entities(chunk.page_content)
-
-                    # Create chunk
-                    session.run("""
-                        MATCH (d:Document {doc_id: $doc_id})
-                        MERGE (c:Chunk {id: $chunk_id})
-                        ON CREATE SET 
-                            c.content = $content,
-                            c.position = $position,
-                            c.token_count = $token_count,
-                            c.created_at = datetime()
-                        MERGE (d)-[:HAS_CHUNK {position: $position}]->(c)
-                    """, {
-                        "doc_id": doc_id,
-                        "chunk_id": chunk_id,
-                        "content": chunk.page_content,
-                        "position": i,
-                        "token_count": len(chunk.page_content.split())
-                    })
-
-                    # Create entities if any exist
                     if entities:
                         session.run("""
                             UNWIND $entities as entity
                             MERGE (e:Entity {
-                                name: entity.text,
+                                normalized_name: entity.normalized_text,
                                 type: entity.label
                             })
                             ON CREATE SET 
-                                e.normalized_name = toLower(entity.text),
+                                e.name = entity.text,
                                 e.created_at = datetime()
                             SET e.last_seen = datetime()
                             WITH e, entity
@@ -264,6 +296,7 @@ class GraphStoreHelper:
                             "chunk_id": chunk_id,
                             "entities": [{
                                 "text": e["text"],
+                                "normalized_text": e["normalized_text"],
                                 "label": e["label"],
                                 "context": chunk.page_content[
                                            max(0, e.get("start", 0) - 40):

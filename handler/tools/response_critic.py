@@ -191,7 +191,7 @@ class ResponseCritic(BaseTool):
         - Maintain or improve existing strengths
         - Focus on substantial improvements
         
-        Generate the enhanced response now, try to ensure the output length does not exceed 200 characters"""
+        Generate the enhanced response now, keeping it concise, accurate, and complete."""
 
         try:
             return extract_text_content(self.llm.invoke([HumanMessage(content=prompt)]))
@@ -203,14 +203,23 @@ class ResponseCritic(BaseTool):
         """Format context with clear structure and priority"""
         parts = []
 
-        # Add retrieved documents with relevance scores
+        # Add retrieved documents with relevance scores.
+        # Handle both LangChain Document objects (`page_content`) and plain dict web results (`tavily_web_search`).
         if docs := context.get("documents", []):
             parts.append("Retrieved Information (by relevance):")
             for idx, doc in enumerate(docs[:3], 1):  # Top 3 most relevant
-                score = doc.metadata.get('relevance_score', 0)
-                source = doc.metadata.get('source', 'Unknown')
+                if isinstance(doc, dict):
+                    meta = doc.get("metadata") or {}
+                    score = float(meta.get("relevance_score", doc.get("score", 0)) or 0)
+                    source = meta.get("source") or doc.get("title") or doc.get("url") or "Unknown"
+                    text = doc.get("page_content") or doc.get("content") or doc.get("snippet") or ""
+                else:
+                    meta = getattr(doc, "metadata", None) or {}
+                    score = float(meta.get("relevance_score", 0) or 0)
+                    source = meta.get("source", "Unknown")
+                    text = getattr(doc, "page_content", None) or getattr(doc, "content", "") or ""
                 parts.append(f"{idx}. [{score:.2f}] From {source}:")
-                parts.append(f"   {doc.content[:200]}...")
+                parts.append(f"   {str(text)[:200]}...")
 
         # Add recent chat history with timestamps
         if history := context.get("chat_histories", []):

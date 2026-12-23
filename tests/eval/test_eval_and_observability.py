@@ -83,6 +83,7 @@ def test_otel_exporters_invoke_langsmith_and_langfuse_otlp(monkeypatch):
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
     monkeypatch.setenv("LANGFUSE_HOST", "http://localhost:3000")
+    monkeypatch.setenv("LANGFUSE_SYNC_EXPORT", "1")
 
     mock_client = MagicMock()
     mock_urlopen = MagicMock()
