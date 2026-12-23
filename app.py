@@ -14,7 +14,7 @@ from api.chat_routes import router as chat_router
 from api.conversations_v1_routes import router as conversations_v1_router
 from config.common_settings import CommonConfig
 from utils.async_mdc import setup_mdc
-from utils.id_util import get_id
+from utils.id_util import new_request_id, new_session_id
 from utils.logging_util import logger, set_context, clear_context
 
 # Global config instance
@@ -32,12 +32,12 @@ class LoggingContextMiddleware(BaseHTTPMiddleware):
         session_id = request.headers.get('X-Session-Id')
         request_id = request.headers.get('X-Request-Id')
         
-        # Check if this is a chat completion request
-        is_chat_completion = request.url.path.endswith('chat/completion')
+        # Check if this is a chat request (completion, streaming, or query)
+        is_chat_request = request.url.path.endswith(('chat/completion', 'chat/stream', 'api/chat/query'))
         
-        # Generate session_id if missing or empty for chat completion requests
-        if (not session_id or session_id.strip() == "") and is_chat_completion:
-            session_id = f"sess_{get_id().lower()}"
+        # Generate session_id if missing or empty for chat requests
+        if (not session_id or session_id.strip() == "") and is_chat_request:
+            session_id = new_session_id()
             # Remove existing empty header if present
             request.headers._list = [(k, v) for k, v in request.headers._list if k != b'x-session-id']
             # Add new header
@@ -46,9 +46,9 @@ class LoggingContextMiddleware(BaseHTTPMiddleware):
             )
             logger.debug(f"Generated new session_id: {session_id}")
         
-        # Generate request_id if missing or empty for chat completion requests
-        if (not request_id or request_id.strip() == "") and is_chat_completion:
-            request_id = f"req_{get_id().lower()}"
+        # Generate request_id if missing or empty for chat requests
+        if (not request_id or request_id.strip() == "") and is_chat_request:
+            request_id = new_request_id()
             # Remove existing empty header if present
             request.headers._list = [(k, v) for k, v in request.headers._list if k != b'x-request-id']
             # Add new header
@@ -72,16 +72,18 @@ class LoggingContextMiddleware(BaseHTTPMiddleware):
 
         try:
             response = await call_next(request)
+            # Prefer verified auth user_id attached to request.state if available
+            verified_user_id = getattr(request.state, 'user_id', None) or user_id
             # Add IDs to response headers only if they exist
             if session_id:
                 response.headers['X-Session-Id'] = session_id
             if request_id:
                 response.headers['X-Request-Id'] = request_id
-            if user_id:
-                response.headers['X-User-Id'] = user_id
-            # Add timing information
+            if verified_user_id:
+                response.headers['X-User-Id'] = verified_user_id
+            # Merge timing information without wiping existing request context
             request_time = time.time() - start_time
-            set_context(request_time_ms=int(request_time * 1000))
+            set_context(user_id=verified_user_id, request_time_ms=int(request_time * 1000))
             logger.info(f"Request completed in {request_time:.2f}s")
             return response
         finally:
