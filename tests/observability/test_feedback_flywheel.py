@@ -24,10 +24,13 @@ def _mock_http(status_code: int = 200, side_effect=None):
     return mock_client
 
 
-def test_flywheel_disabled_by_default(monkeypatch):
+def test_flywheel_enabled_by_default_and_can_be_disabled(monkeypatch):
     monkeypatch.delenv("LANGFUSE_FLYWHEEL_ENABLED", raising=False)
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    assert is_flywheel_enabled() is True
+
+    monkeypatch.setenv("LANGFUSE_FLYWHEEL_ENABLED", "false")
     assert is_flywheel_enabled() is False
 
     with patch("observability.feedback_flywheel.httpx.Client") as mock_cls:

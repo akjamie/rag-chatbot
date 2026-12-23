@@ -5,7 +5,7 @@ and refusals) into structured Langfuse Dataset items (`rag-knowledge-gaps`) and
 trace scores so knowledge-base gaps become actionable weekly eval inputs.
 
 Guardrails:
-- Disabled by default (`LANGFUSE_FLYWHEEL_ENABLED=false`).
+- Enabled by default (`LANGFUSE_FLYWHEEL_ENABLED=true`; set to `false` to disable).
 - Non-blocking background daemon thread with a 3s HTTP timeout.
 - Fail-safe: network/auth/HTTP errors are logged as warnings and never raised.
 - L0 normalization (`NFKC` + lowercase + collapsed whitespace + stripped edge
@@ -44,8 +44,8 @@ _SECRET_RE = re.compile(
 
 
 def is_flywheel_enabled() -> bool:
-    """Return True only when explicitly opted in via LANGFUSE_FLYWHEEL_ENABLED."""
-    return os.getenv("LANGFUSE_FLYWHEEL_ENABLED", "false").strip().lower() in _TRUTHY
+    """Return True unless explicitly opted out via LANGFUSE_FLYWHEEL_ENABLED=false."""
+    return os.getenv("LANGFUSE_FLYWHEEL_ENABLED", "true").strip().lower() in _TRUTHY
 
 
 def _langfuse_credentials() -> Optional[tuple[str, str, str]]:
