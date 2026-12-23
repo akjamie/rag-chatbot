@@ -33,6 +33,8 @@ MAX_QUERY_LEN = 500
 REQUEST_TIMEOUT_SECONDS = 3.0
 
 _TRUTHY = ("1", "true", "yes", "on")
+_ENSURED_DATASETS: set[str] = set()
+_ENSURED_LOCK = threading.Lock()
 _EDGE_PUNCT_RE = re.compile(r"^[\s\?\!\.\,;:。？！，；：]+|[\s\?\!\.\,;:。？！，；：]+$")
 _MULTI_WS_RE = re.compile(r"\s+")
 
@@ -102,6 +104,39 @@ def _dispatch(fn) -> None:
     threading.Thread(target=fn, daemon=True).start()
 
 
+def _ensure_dataset_exists(host: str, headers: Dict[str, str], dataset_name: str) -> None:
+    """Create the target Langfuse dataset once per process (idempotent; treats 409 as exists)."""
+    key = f"{host}|{dataset_name}"
+    if key in _ENSURED_DATASETS:
+        return
+    with _ENSURED_LOCK:
+        if key in _ENSURED_DATASETS:
+            return
+        try:
+            with httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+                resp = client.post(
+                    f"{host}/api/public/datasets",
+                    headers=headers,
+                    json={
+                        "name": dataset_name,
+                        "description": "Auto-collected thumbs-down, zero_docs, and refusal cases for weekly RAG evaluation.",
+                    },
+                )
+                if resp.status_code in (200, 201, 409):
+                    _ENSURED_DATASETS.add(key)
+                else:
+                    logger.warning(
+                        f"Flywheel ensure dataset '{dataset_name}' returned HTTP {resp.status_code}"
+                    )
+        except Exception as exc:
+            logger.warning(f"Flywheel ensure dataset '{dataset_name}' skipped: {exc}")
+
+
+def _post_dataset_item(host: str, headers: Dict[str, str], dataset_name: str, payload: Dict[str, Any]) -> None:
+    _ensure_dataset_exists(host, headers, dataset_name)
+    _post_json(f"{host}/api/public/dataset-items", headers, payload)
+
+
 def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any]) -> None:
     try:
         with httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
@@ -166,7 +201,7 @@ def record_feedback(
     def _send() -> None:
         _post_json(f"{host}/api/public/scores", headers, score_payload)
         if item_payload is not None:
-            _post_json(f"{host}/api/public/dataset-items", headers, item_payload)
+            _post_dataset_item(host, headers, dataset_name, item_payload)
 
     _dispatch(_send)
     return True
@@ -236,7 +271,7 @@ def record_gap(
 
     def _send() -> None:
         _post_json(f"{host}/api/public/scores", headers, score_payload)
-        _post_json(f"{host}/api/public/dataset-items", headers, item_payload)
+        _post_dataset_item(host, headers, dataset_name, item_payload)
 
     _dispatch(_send)
     return True

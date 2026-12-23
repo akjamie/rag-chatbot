@@ -2,6 +2,9 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from observability import feedback_flywheel as fw
 from observability.feedback_flywheel import (
     gap_item_id,
     is_flywheel_enabled,
@@ -10,6 +13,11 @@ from observability.feedback_flywheel import (
     record_gap,
     redact_text,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_ensured_datasets():
+    fw._ENSURED_DATASETS.clear()
 
 
 def _mock_http(status_code: int = 200, side_effect=None):
@@ -104,11 +112,12 @@ def test_thumbs_down_sends_score_and_dataset_item(monkeypatch):
             is True
         )
 
-    assert mock_client.post.call_count == 2
+    assert mock_client.post.call_count == 3
     urls = [c.args[0] for c in mock_client.post.call_args_list]
     assert urls[0].endswith("/api/public/scores")
-    assert urls[1].endswith("/api/public/dataset-items")
-    item = mock_client.post.call_args_list[1].kwargs["json"]
+    assert urls[1].endswith("/api/public/datasets")
+    assert urls[2].endswith("/api/public/dataset-items")
+    item = mock_client.post.call_args_list[2].kwargs["json"]
     assert item["datasetName"] == "rag-knowledge-gaps"
     assert item["metadata"]["reason"] == "thumbs_down"
     assert "bob@test.com" not in item["input"]["query"]
@@ -134,4 +143,4 @@ def test_record_gap_zero_docs_and_silent_failure(monkeypatch):
             language="en",
         )
     assert ok is True
-    assert mock_client.post.call_count == 2
+    assert mock_client.post.call_count == 3
