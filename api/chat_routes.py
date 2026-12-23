@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from api.auth import AuthUser, get_current_user
 from config.common_settings import CommonConfig
 from handler.generic_query_handler import QueryHandler
-from utils.id_util import get_id
+from utils.id_util import get_id, new_request_id, new_session_id
 from utils.logging_util import logger
 
 router = APIRouter(tags=['chat'])
@@ -61,8 +61,8 @@ async def process_query(
 ):
     logger.info(f"Received query: {request.user_input}")
     x_user_id = user.user_id
-    session_id = x_session_id or get_id()
-    request_id = x_request_id or get_id()
+    session_id = x_session_id or new_session_id()
+    request_id = x_request_id or new_request_id()
 
     try:
         query_handler = _get_query_handler(vector_store=base_config.get_vector_store())
@@ -113,8 +113,8 @@ async def stream_query(
     """Stream typed chat completion SSE responses"""
     logger.info(f"Received streaming query: {request.user_input}")
     x_user_id = user.user_id
-    session_id = x_session_id or get_id()
-    request_id = x_request_id or get_id()
+    session_id = x_session_id or new_session_id()
+    request_id = x_request_id or new_request_id()
 
     try:
         try:

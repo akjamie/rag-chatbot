@@ -14,7 +14,7 @@ from api.chat_routes import router as chat_router
 from api.conversations_v1_routes import router as conversations_v1_router
 from config.common_settings import CommonConfig
 from utils.async_mdc import setup_mdc
-from utils.id_util import get_id
+from utils.id_util import new_request_id, new_session_id
 from utils.logging_util import logger, set_context, clear_context
 
 # Global config instance
@@ -37,7 +37,7 @@ class LoggingContextMiddleware(BaseHTTPMiddleware):
         
         # Generate session_id if missing or empty for chat requests
         if (not session_id or session_id.strip() == "") and is_chat_request:
-            session_id = f"sess_{get_id().lower()}"
+            session_id = new_session_id()
             # Remove existing empty header if present
             request.headers._list = [(k, v) for k, v in request.headers._list if k != b'x-session-id']
             # Add new header
@@ -48,7 +48,7 @@ class LoggingContextMiddleware(BaseHTTPMiddleware):
         
         # Generate request_id if missing or empty for chat requests
         if (not request_id or request_id.strip() == "") and is_chat_request:
-            request_id = f"req_{get_id().lower()}"
+            request_id = new_request_id()
             # Remove existing empty header if present
             request.headers._list = [(k, v) for k, v in request.headers._list if k != b'x-request-id']
             # Add new header
