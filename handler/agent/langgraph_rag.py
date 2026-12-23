@@ -11,7 +11,18 @@ from typing import Annotated, Any, Callable, Dict, List, Optional, TypedDict
 # Per-request streaming callback & user preferences passed via ContextVar instead of RAGState
 # because callables/ephemeral UI hints are not persisted in LangGraph checkpointers.
 _TOKEN_CALLBACK: ContextVar[Optional[Callable[[str], None]]] = ContextVar("_lg_token_cb", default=None)
+_STATUS_CALLBACK: ContextVar[Optional[Callable[[Dict[str, str]], None]]] = ContextVar("_lg_status_cb", default=None)
 _USER_PREFERENCES: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_lg_preferences", default=None)
+
+
+def _emit_status(step: str, label: str) -> None:
+    """Emit a lightweight, non-debug progress status for whichever node actually executes."""
+    cb = _STATUS_CALLBACK.get()
+    if cb is not None:
+        try:
+            cb({"step": step, "label": label})
+        except Exception:
+            pass
 
 from langchain_core.documents import Document
 from langchain_core.language_models import BaseChatModel
@@ -209,6 +220,7 @@ class LangGraphRAGAgent:
 
     async def _node_web_search(self, state: RAGState) -> Dict[str, Any]:
         """Fallback live web search (Tavily/DuckDuckGo) when internal KB lacks relevant docs."""
+        _emit_status("web_search", "Searching the web...")
         query = state.get("query") or state.get("active_query") or ""
         if not self.web_search or not query:
             return {"web_results": []}
@@ -246,6 +258,7 @@ class LangGraphRAGAgent:
         }
 
     async def _node_retrieve(self, state: RAGState) -> Dict[str, Any]:
+        _emit_status("retrieving", "Searching knowledge base...")
         query = state.get("active_query") or state["query"]
         user_context = state.get("user_context")
         with self.tracer.trace_span("langgraph.retrieve", {"rag.query.length": len(query)}):
@@ -313,6 +326,7 @@ class LangGraphRAGAgent:
             return fallback
 
     async def _node_refine(self, state: RAGState) -> Dict[str, Any]:
+        _emit_status("refining", "Refining search query...")
         next_hop = int(state.get("hop_count", 0)) + 1
         query = state["query"]
         existing = list(state.get("documents") or [])
@@ -661,6 +675,7 @@ class LangGraphRAGAgent:
         user_context: Optional[Dict[str, Any]] = None,
         max_hops: int = 4,
         token_callback: Optional[Callable[[str], None]] = None,
+        status_callback: Optional[Callable[[Dict[str, str]], None]] = None,
         preferences: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         await self._ensure_checkpointer_ready()
@@ -680,12 +695,15 @@ class LangGraphRAGAgent:
             "max_hops": min(max_hops, 4),
         }
         tok = _TOKEN_CALLBACK.set(token_callback) if token_callback is not None else None
+        status_tok = _STATUS_CALLBACK.set(status_callback) if status_callback is not None else None
         pref_tok = _USER_PREFERENCES.set(preferences) if preferences is not None else None
         try:
             final_state = await self.graph.ainvoke(initial_state, config=config)
         finally:
             if tok is not None:
                 _TOKEN_CALLBACK.reset(tok)
+            if status_tok is not None:
+                _STATUS_CALLBACK.reset(status_tok)
             if pref_tok is not None:
                 _USER_PREFERENCES.reset(pref_tok)
         return {

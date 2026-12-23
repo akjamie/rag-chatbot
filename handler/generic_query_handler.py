@@ -149,6 +149,7 @@ class QueryHandler:
         trace_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         trace_id: Optional[str] = None,
         token_callback: Optional[Callable[[str], None]] = None,
+        status_callback: Optional[Callable[[Dict[str, str]], None]] = None,
         preferences: Optional[Dict[str, Any]] = None,
         user_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -201,6 +202,8 @@ class QueryHandler:
                     domain_kwargs: Dict[str, Any] = {"persist": persist}
                     if token_callback is not None:
                         domain_kwargs["token_callback"] = token_callback
+                    if status_callback is not None:
+                        domain_kwargs["status_callback"] = status_callback
                     if preferences is not None:
                         domain_kwargs["preferences"] = preferences
                     if user_context is not None:
@@ -271,6 +274,7 @@ class QueryHandler:
         trace_id = request_id or get_id()
         trace_queue: Optional[asyncio.Queue] = asyncio.Queue() if trace_active else None
         token_queue: asyncio.Queue = asyncio.Queue()
+        status_queue: asyncio.Queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
         trace_callback = None
         if trace_queue is not None:
@@ -288,6 +292,20 @@ class QueryHandler:
                 loop.call_soon_threadsafe(token_queue.put_nowait, delta)
             except RuntimeError:
                 pass
+
+        def status_callback(evt: Dict[str, str]) -> None:
+            if not evt:
+                return
+            try:
+                loop.call_soon_threadsafe(status_queue.put_nowait, evt)
+            except RuntimeError:
+                pass
+
+        def drain_statuses():
+            events = []
+            while not status_queue.empty():
+                events.append(status_queue.get_nowait())
+            return events
 
         def drain_trace_frames():
             frames = []
@@ -343,6 +361,7 @@ class QueryHandler:
                     "request_id": request_id,
                     "persist": False,
                     "token_callback": token_callback,
+                    "status_callback": status_callback,
                     "preferences": preferences,
                 }
                 if user_context is not None:
@@ -375,6 +394,10 @@ class QueryHandler:
                             dyn_status = status_for_trace_frame(frame)
                             if dyn_status:
                                 yield self._format_sse("status", dyn_status)
+                    for st in drain_statuses():
+                        if not streamed_live_tokens:
+                            yield self._format_sse("status", st)
+                            emitted_any = True
                     for delta in drain_tokens():
                         if not streamed_live_tokens:
                             yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
@@ -514,6 +537,7 @@ class QueryHandler:
         request_id: str,
         persist: bool = True,
         token_callback: Optional[Callable[[str], None]] = None,
+        status_callback: Optional[Callable[[Dict[str, str]], None]] = None,
         preferences: Optional[Dict[str, Any]] = None,
         user_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -541,6 +565,8 @@ class QueryHandler:
             # Enables direct token-by-token streaming from `_node_generate` (no JSON wrapper)
             if token_callback is not None:
                 lg_kwargs["token_callback"] = token_callback
+            if status_callback is not None:
+                lg_kwargs["status_callback"] = status_callback
             if preferences is not None:
                 lg_kwargs["preferences"] = preferences
             result = await agent.process_query(user_input, **lg_kwargs)
