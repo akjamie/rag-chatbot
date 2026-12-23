@@ -354,9 +354,10 @@ def test_stream_omits_trace_frames_when_disabled(fake_config, debug_flag, server
 
 
 def test_stream_route_forwards_debug_flag():
-    """AC4: /chat/stream forwards QueryRequest.debug into handle_stream."""
+    """AC4: /chat/stream clamps debug=False for non-admins and forwards QueryRequest.debug for admins."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from api.auth import AuthUser, get_current_user
     from api.chat_routes import router
 
     app = FastAPI()
@@ -369,18 +370,35 @@ def test_stream_route_forwards_debug_flag():
         captured.update(kwargs)
         yield 'event: done\ndata: {}\n\n'
 
+    # Non-admin user: debug=True is clamped server-side to False
+    app.dependency_overrides[get_current_user] = lambda: AuthUser(user_id="u1", role="user", auth_mode="oidc")
     with patch("api.chat_routes.base_config") as mock_cfg, \
          patch("api.chat_routes.QueryHandler") as MockHandler:
         mock_cfg.get_model.return_value = Mock()
         mock_cfg.get_vector_store.return_value = Mock()
         MockHandler.return_value.handle_stream = fake_stream
-        resp = client.post(
+        resp_user = client.post(
             "/stream",
             json={"user_input": "hello", "debug": True},
             headers={"X-User-Id": "u1"},
         )
+    assert resp_user.status_code == 200
+    assert captured.get("debug") is False
 
-    assert resp.status_code == 200
+    # Admin user: debug=True is forwarded; omitted defaults to False
+    captured.clear()
+    app.dependency_overrides[get_current_user] = lambda: AuthUser(user_id="admin-1", role="admin", auth_mode="oidc")
+    with patch("api.chat_routes.base_config") as mock_cfg, \
+         patch("api.chat_routes.QueryHandler") as MockHandler:
+        mock_cfg.get_model.return_value = Mock()
+        mock_cfg.get_vector_store.return_value = Mock()
+        MockHandler.return_value.handle_stream = fake_stream
+        resp_admin = client.post(
+            "/stream",
+            json={"user_input": "hello", "debug": True},
+            headers={"X-User-Id": "admin-1"},
+        )
+    assert resp_admin.status_code == 200
     assert captured.get("debug") is True
 
     captured.clear()
@@ -392,7 +410,7 @@ def test_stream_route_forwards_debug_flag():
         resp_default = client.post(
             "/stream",
             json={"user_input": "hello"},
-            headers={"X-User-Id": "u1"},
+            headers={"X-User-Id": "admin-1"},
         )
 
     assert resp_default.status_code == 200
@@ -436,14 +454,21 @@ def test_debug_stream_emits_error_trace_before_sanitized_error(debug_config):
 
 
 def test_debug_trace_enabled_fail_closed_and_env_override(monkeypatch):
-    """AC5: features.debug_trace_enabled defaults to False (fail-closed) and honors RAG_DEBUG_TRACE_ENABLED."""
+    """AC5: features.debug_trace_enabled honors app.yaml and RAG_DEBUG_TRACE_ENABLED env overrides."""
     from config.common_settings import CommonConfig
 
     monkeypatch.delenv("RAG_DEBUG_TRACE_ENABLED", raising=False)
     cfg = CommonConfig()
     cfg.get_query_config.cache_clear()
+    # app.yaml enables lightweight backend trace capture by default (Option C);
+    # live SSE debug frames remain gated on user.role == "admin".
+    assert cfg.get_query_config(None)["features"]["debug_trace_enabled"] is True
+    assert cfg.get_query_config("features.debug_trace_enabled", False) is True
+
+    monkeypatch.setenv("RAG_DEBUG_TRACE_ENABLED", "false")
+    cfg.get_query_config.cache_clear()
     assert cfg.get_query_config(None)["features"]["debug_trace_enabled"] is False
-    assert cfg.get_query_config("features.debug_trace_enabled", False) is False
+    assert cfg.get_query_config("features.debug_trace_enabled", True) is False
 
     monkeypatch.setenv("RAG_DEBUG_TRACE_ENABLED", "true")
     cfg.get_query_config.cache_clear()

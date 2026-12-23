@@ -67,11 +67,11 @@ services:
     environment:
       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
-      JAVA_OPTS_APPEND: ${KEYCLOAK_JAVA_OPTS_APPEND:--Dhttp.proxyHost=host.docker.internal -Dhttp.proxyPort=7890 -Dhttps.proxyHost=host.docker.internal -Dhttps.proxyPort=7890 -Dhttp.nonProxyHosts="localhost|127.*|host.docker.internal"}
-      HTTP_PROXY: ${KEYCLOAK_HTTP_PROXY:-http://host.docker.internal:7890}
-      HTTPS_PROXY: ${KEYCLOAK_HTTPS_PROXY:-http://host.docker.internal:7890}
+      JAVA_OPTS_APPEND: ${KEYCLOAK_JAVA_OPTS_APPEND:-}
+      HTTP_PROXY: ${KEYCLOAK_HTTP_PROXY:-}
+      HTTPS_PROXY: ${KEYCLOAK_HTTPS_PROXY:-}
       NO_PROXY: ${KEYCLOAK_NO_PROXY:-localhost,127.0.0.1,host.docker.internal}
-      KC_SPI_CONNECTIONS_HTTP_CLIENT_DEFAULT_PROXY_MAPPINGS: ${KEYCLOAK_PROXY_MAPPINGS:-.+;http://host.docker.internal:7890}
+      KC_SPI_CONNECTIONS_HTTP_CLIENT_DEFAULT_PROXY_MAPPINGS: ${KEYCLOAK_PROXY_MAPPINGS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

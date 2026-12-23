@@ -84,7 +84,6 @@ app:
       enabled: false
     response_grader:
       enabled: true
-    web_search:
-      enabled: false
+    # Web search toggle is controlled solely by query_agent.search.web_search_enabled above.
     document_retriever:
       enabled: true
