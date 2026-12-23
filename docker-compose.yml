@@ -81,23 +81,35 @@ services:
       - ./docker/keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
     restart: unless-stopped
 
-  # Optional standalone BGE-M3 embedding & reranker microservice.
-  # Start with: docker compose --profile inference up -d inference-svc
-  inference-svc:
-    build:
-      context: ./services/inference
-    container_name: rag-inference-svc
+  # Official zero-code HuggingFace Text Embeddings Inference (TEI) microservices.
+  # Start with: docker compose --profile inference up -d embedding-svc rerank-svc
+  embedding-svc:
+    image: ${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.6}
+    container_name: rag-embedding-svc
     profiles: ["inference"]
-    environment:
-      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-m3}
-      RERANK_MODEL_NAME: ${RERANK_MODEL_NAME:-BAAI/bge-reranker-v2-m3}
-      INFERENCE_USE_FP16: ${INFERENCE_USE_FP16:-false}
+    command: ["--model-id", "${EMBEDDING_MODEL_NAME:-BAAI/bge-m3}"]
     ports:
-      - "127.0.0.1:${INFERENCE_PORT:-8002}:8002"
+      - "127.0.0.1:${EMBEDDING_PORT:-8002}:80"
     volumes:
-      - hf_cache:/root/.cache/huggingface
+      - hf_cache:/data
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health')\""]
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:80/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  rerank-svc:
+    image: ${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.6}
+    container_name: rag-rerank-svc
+    profiles: ["inference"]
+    command: ["--model-id", "${RERANK_MODEL_NAME:-BAAI/bge-reranker-v2-m3}"]
+    ports:
+      - "127.0.0.1:${RERANK_PORT:-8003}:80"
+    volumes:
+      - hf_cache:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:80/health || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
