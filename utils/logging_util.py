@@ -15,15 +15,12 @@ CURRENT_FILE_PATH = os.path.abspath(__file__)
 BASE_DIR = os.path.dirname(CURRENT_FILE_PATH)
 
 def set_context(**kwargs):
-    """
-    Set context values using keyword arguments
-    Thread-safe context setting that creates a new context dictionary for each request
-    """
+    """Set/merge context values in a new dict (safe with ContextVar copy-on-write)."""
     try:
-        # Create a new context dictionary instead of updating existing one
-        new_context = {}
-        # Optionally merge existing context if needed
-        # new_context.update(get_context())
+        # Merge with existing context so incremental updates (e.g. request_time_ms)
+        # do not wipe user_id / session_id / request_id mid-request.
+        # Middleware calls clear_context() in finally to prevent cross-request leaks.
+        new_context = get_context()
         new_context.update(kwargs)
         _request_context.set(new_context)
         logger.debug(f"Context set: {new_context}")
