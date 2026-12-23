@@ -81,10 +81,11 @@ def redact_text(text: str, max_len: int = MAX_QUERY_LEN) -> str:
     return cleaned
 
 
-def gap_item_id(query: str, reason: str) -> str:
-    """Derive a deterministic Langfuse Dataset item ID so repeats upsert cleanly."""
+def gap_item_id(query: str, reason: Optional[str] = None) -> str:
+    """Derive a deterministic per-query Langfuse Dataset item ID (one row per unique query)."""
+    del reason  # Kept in signature for caller compatibility; reasons are merged in metadata.reasons[]
     norm = normalize_query(query)
-    digest = hashlib.sha256(f"{norm}:{reason}".encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
     return f"gap_{digest}"
 
 
@@ -132,8 +133,39 @@ def _ensure_dataset_exists(host: str, headers: Dict[str, str], dataset_name: str
             logger.warning(f"Flywheel ensure dataset '{dataset_name}' skipped: {exc}")
 
 
+def _fetch_existing_reasons(host: str, headers: Dict[str, str], item_id: str) -> List[str]:
+    """Best-effort lookup of existing metadata.reasons so multiple signals merge onto one row."""
+    try:
+        with httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+            resp = client.get(f"{host}/api/public/dataset-items/{item_id}", headers=headers)
+            if resp.status_code != 200:
+                return []
+            meta = (resp.json() or {}).get("metadata") or {}
+            reasons = meta.get("reasons")
+            if isinstance(reasons, list):
+                return [str(r) for r in reasons if r]
+            single = meta.get("reason")
+            return [str(single)] if single else []
+    except Exception:
+        return []
+
+
+def _merge_reasons(existing: List[str], new_reason: str) -> List[str]:
+    merged = list(existing)
+    if new_reason and new_reason not in merged:
+        merged.append(new_reason)
+    return merged
+
+
 def _post_dataset_item(host: str, headers: Dict[str, str], dataset_name: str, payload: Dict[str, Any]) -> None:
     _ensure_dataset_exists(host, headers, dataset_name)
+    item_id = payload.get("id")
+    meta = payload.get("metadata") or {}
+    new_reason = str(meta.get("reason") or "")
+    if item_id and new_reason:
+        existing = _fetch_existing_reasons(host, headers, item_id)
+        meta["reasons"] = _merge_reasons(existing, new_reason)
+        payload["metadata"] = meta
     _post_json(f"{host}/api/public/dataset-items", headers, payload)
 
 

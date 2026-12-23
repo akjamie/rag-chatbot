@@ -53,7 +53,8 @@ def test_l0_normalization_and_deterministic_id():
     assert gap_item_id("  如何配置   Langfuse？ ", "zero_docs") == gap_item_id(
         "如何配置 langfuse?", "zero_docs"
     )
-    assert gap_item_id("如何配置 langfuse", "zero_docs") != gap_item_id(
+    # Same query with different reasons shares one row ID; reasons merge in metadata.reasons[]
+    assert gap_item_id("如何配置 langfuse", "zero_docs") == gap_item_id(
         "如何配置 langfuse", "thumbs_down"
     )
 
@@ -100,6 +101,11 @@ def test_thumbs_down_sends_score_and_dataset_item(monkeypatch):
     monkeypatch.setenv("LANGFUSE_BASE_URL", "http://localhost:3000")
 
     mock_client = _mock_http(200)
+    get_resp = MagicMock()
+    get_resp.status_code = 200
+    get_resp.json.return_value = {"metadata": {"reasons": ["zero_docs"]}}
+    mock_client.get.return_value = get_resp
+
     with patch("observability.feedback_flywheel.httpx.Client", return_value=mock_client):
         assert (
             record_feedback(
@@ -120,6 +126,7 @@ def test_thumbs_down_sends_score_and_dataset_item(monkeypatch):
     item = mock_client.post.call_args_list[2].kwargs["json"]
     assert item["datasetName"] == "rag-knowledge-gaps"
     assert item["metadata"]["reason"] == "thumbs_down"
+    assert item["metadata"]["reasons"] == ["zero_docs", "thumbs_down"]
     assert "bob@test.com" not in item["input"]["query"]
     assert "[EMAIL]" in item["input"]["query"]
 
