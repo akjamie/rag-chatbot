@@ -56,6 +56,7 @@ def load_env():
     env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
     dotenv.load_dotenv(env_path)
     os.environ["OBSERVABILITY_PROVIDERS"] = "none"
+    os.environ["LANGFUSE_FLYWHEEL_ENABLED"] = "false"
     os.environ["AUTH_MODE"] = "demo"
 
 @pytest.fixture

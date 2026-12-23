@@ -171,6 +171,20 @@ def update_message_like(
                 }
             )
 
+        # Feature-flagged, non-blocking export to Langfuse (no-op unless LANGFUSE_FLYWHEEL_ENABLED=true)
+        try:
+            from observability.feedback_flywheel import record_feedback
+
+            record_feedback(
+                request_id=updated_message.request_id,
+                session_id=updated_message.session_id,
+                query=updated_message.user_input or "",
+                liked=bool(updated_message.liked),
+                user_role=getattr(user, "role", None),
+            )
+        except Exception as fw_exc:
+            logger.warning(f"Flywheel feedback hook skipped: {fw_exc}")
+
         return ConversationMessage(
             request_id=updated_message.request_id,
             user_input=updated_message.user_input,

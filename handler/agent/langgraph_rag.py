@@ -592,6 +592,38 @@ class LangGraphRAGAgent:
             "doc_count": len(docs) + len(web_results),
             "request_id": state.get("request_id", ""),
         }
+
+        # Feature-flagged, non-blocking Knowledge Gap Flywheel capture (MVP: zero_docs / refusal only)
+        if route != "direct":
+            refusal_obj = state.get("refusal")
+            gap_reason = None
+            if refusal_obj is not None:
+                gap_reason = "refusal"
+            elif len(docs) == 0:
+                gap_reason = "zero_docs"
+            if gap_reason is not None:
+                try:
+                    from observability.feedback_flywheel import record_gap
+
+                    doc_ids = [
+                        str((d.metadata or {}).get("doc_id") or (d.metadata or {}).get("source") or "")
+                        for d in docs
+                        if getattr(d, "metadata", None)
+                    ]
+                    record_gap(
+                        request_id=state.get("request_id", ""),
+                        session_id=state.get("session_id"),
+                        query=state.get("query", ""),
+                        reason=gap_reason,
+                        doc_count=len(docs),
+                        confidence=confidence,
+                        refusal_code=(refusal_obj or {}).get("code") if isinstance(refusal_obj, dict) else None,
+                        retrieved_doc_ids=[x for x in doc_ids if x],
+                        language=prefs.get("language", "auto"),
+                    )
+                except Exception as fw_exc:
+                    self.logger.debug(f"Flywheel gap hook skipped: {fw_exc}")
+
         return {
             "citations": citations,
             "suggested_questions": suggested_questions,
