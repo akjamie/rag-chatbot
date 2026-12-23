@@ -19,7 +19,7 @@ from handler.trace import (
     reset_trace_context,
     set_trace_context,
 )
-from observability.otel_tracer import RAGTracer
+from observability.otel_tracer import RAGTracer, trace_id_for_request
 from utils.id_util import get_id
 from utils.logging_util import logger
 from utils.llm_content import extract_text_content
@@ -150,6 +150,7 @@ class QueryHandler:
         trace_id: Optional[str] = None,
         token_callback: Optional[Callable[[str], None]] = None,
         preferences: Optional[Dict[str, Any]] = None,
+        user_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Async handler for FastAPI endpoints (offloads sync LLM/DB calls to threadpool)."""
         self.logger.info(f"Handling async user query, request_id:{request_id}, user_id:{user_id}")
@@ -163,9 +164,16 @@ class QueryHandler:
             async def _route():
                 with tracer.trace_span(
                     "route",
-                    {"user_id": user_id, "session_id": session_id or "", "request_id": request_id or ""},
-                ):
-                    return await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
+                    {
+                        "user_id": user_id,
+                        "session_id": session_id or "",
+                        "request_id": request_id or "",
+                        "langfuse.observation.input": user_input,
+                    },
+                ) as route_span:
+                    res = await asyncio.to_thread(self._route_query, user_input, user_id, session_id, request_id)
+                    route_span.set_output(str(res))
+                    return res
 
             raw_route = await self._run_with_trace(
                 "router", _route, trace_input={"user_input": user_input}
@@ -181,15 +189,31 @@ class QueryHandler:
                     "llm", _greet, trace_input={"user_input": user_input, "route": route}
                 )
             async def _domain():
-                with tracer.trace_span("generate", {"route": route, "request_id": request_id or ""}):
+                with tracer.trace_span(
+                    "generate",
+                    {
+                        "route": route,
+                        "request_id": request_id or "",
+                        "langfuse.observation.input": user_input,
+                        "gen_ai.request.model": self._trace_model_name() or "unknown",
+                    },
+                ) as gen_span:
                     domain_kwargs: Dict[str, Any] = {"persist": persist}
                     if token_callback is not None:
                         domain_kwargs["token_callback"] = token_callback
                     if preferences is not None:
                         domain_kwargs["preferences"] = preferences
-                    return await self._process_domain_query_async(
+                    if user_context is not None:
+                        domain_kwargs["user_context"] = user_context
+                    res = await self._process_domain_query_async(
                         user_input, user_id, session_id, request_id, **domain_kwargs
                     )
+                    res_dict = res.to_dict() if hasattr(res, "to_dict") else res
+                    if isinstance(res_dict, dict):
+                        gen_span.set_output(res_dict.get("answer", ""))
+                        gen_span.set_attribute("rag.citations.count", len(res_dict.get("citations") or []))
+                        gen_span.set_attribute("rag.suggested_questions.count", len(res_dict.get("suggested_questions") or []))
+                    return res
 
             return await self._run_with_trace(
                 "llm", _domain, trace_input={"user_input": user_input, "route": route}
@@ -237,6 +261,7 @@ class QueryHandler:
         is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
         debug: bool = False,
         preferences: Optional[Dict[str, Any]] = None,
+        user_context: Optional[Dict[str, Any]] = None,
     ):
         """Typed SSE event stream (Phase-0 simulated token chunks) with real task cancellation."""
         persisted = False
@@ -287,15 +312,25 @@ class QueryHandler:
             if "web_search" in node or "tavily" in node or "duckduckgo" in node:
                 return {"step": "web_search", "label": "Searching the web..."}
             if "router" in node:
-                return {"step": "routing", "label": "Understanding query..."}
+                return {"step": "thinking", "label": "Thinking..."}
             if "llm" in node:
                 return {"step": "generating", "label": "Thinking..."}
             return None
 
         tracer = RAGTracer.from_config(getattr(self, "config", None))
         try:
-            with tracer.trace_span("stream", {"request_id": request_id or "", "session_id": session_id or ""}) as stream_span:
-                yield self._format_sse("status", {"step": "routing", "label": "Understanding query..."})
+            with tracer.trace_span(
+                "chat.stream",
+                {
+                    "user_id": user_id,
+                    "session_id": session_id or "",
+                    "request_id": request_id or "",
+                    "langfuse.trace.input": user_input,
+                    "langfuse.observation.input": user_input,
+                    "gen_ai.request.model": self._trace_model_name() or "unknown",
+                },
+            ) as stream_span:
+                yield self._format_sse("status", {"step": "thinking", "label": "Thinking..."})
 
                 if is_disconnected and await is_disconnected():
                     await self._persist_cancelled_turn(user_id, session_id, request_id, user_input, "")
@@ -310,12 +345,15 @@ class QueryHandler:
                     "token_callback": token_callback,
                     "preferences": preferences,
                 }
+                if user_context is not None:
+                    handle_kwargs["user_context"] = user_context
                 if trace_callback is not None:
                     handle_kwargs["trace_callback"] = trace_callback
                     handle_kwargs["trace_id"] = trace_id
                 task = asyncio.create_task(self.handle_async(**handle_kwargs))
                 recorded_trace_steps = []
                 streamed_live_tokens = False
+                last_emit_ts = time.perf_counter()
 
                 while not task.done():
                     if is_disconnected and await is_disconnected():
@@ -328,9 +366,11 @@ class QueryHandler:
                         self.logger.info(f"Cancelled in-flight task on client disconnect, request_id:{request_id}")
                         return
                     done, _ = await asyncio.wait({task}, timeout=0.05)
+                    emitted_any = False
                     for frame in drain_trace_frames():
                         recorded_trace_steps.append(frame)
                         yield self._format_sse("trace", frame)
+                        emitted_any = True
                         if not streamed_live_tokens:
                             dyn_status = status_for_trace_frame(frame)
                             if dyn_status:
@@ -340,6 +380,13 @@ class QueryHandler:
                             yield self._format_sse("status", {"step": "generating", "label": "Streaming response..."})
                             streamed_live_tokens = True
                         yield self._format_sse("token", {"delta": delta})
+                        emitted_any = True
+                    if emitted_any:
+                        last_emit_ts = time.perf_counter()
+                    elif not done and (time.perf_counter() - last_emit_ts) >= 10.0:
+                        # SSE comment heartbeat keeps corporate proxies/ALBs from dropping idle streams
+                        yield ": keep-alive\n\n"
+                        last_emit_ts = time.perf_counter()
                     if done:
                         break
 
@@ -368,6 +415,8 @@ class QueryHandler:
                     turn_metadata["trace_steps"] = recorded_trace_steps
                 stream_span.set_attribute("rag.citations.count", len(citations))
                 stream_span.set_attribute("gen_ai.usage.output_tokens", len(answer.split()) if answer else 0)
+                stream_span.set_attribute("langfuse.trace.output", answer)
+                stream_span.set_attribute("langfuse.observation.output", answer)
 
             if citations:
                 yield self._format_sse("citations", {"citations": citations})
@@ -389,6 +438,16 @@ class QueryHandler:
                         yield self._format_sse("token", {"delta": chunk})
 
             turn_metadata.setdefault("status", "completed")
+            resolved_trace_id = trace_id_for_request(request_id)
+            turn_metadata["trace_id"] = resolved_trace_id
+            turn_metadata["trace_summary"] = {
+                "trace_id": resolved_trace_id,
+                "request_id": request_id,
+                "tools_used": list(turn_metadata.get("tools_used") or []),
+                "citations_count": len(citations or []),
+                "total_ms": elapsed_ms(stream_start),
+                "status": turn_metadata["status"],
+            }
             if hasattr(self, "conversation_helper") and self.conversation_helper:
                 await asyncio.to_thread(
                     self.conversation_helper.save_conversation,
@@ -456,12 +515,35 @@ class QueryHandler:
         persist: bool = True,
         token_callback: Optional[Callable[[str], None]] = None,
         preferences: Optional[Dict[str, Any]] = None,
+        user_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Process domain query asynchronously without duplicating history into user_input."""
+        """Process domain query asynchronously without duplicating history into user_input.
+
+        Engine dispatch (controlled by `features.use_langgraph`):
+          - True  -> LangGraphRAGAgent: StateGraph pipeline with native `llm.astream` token
+                     streaming and ACL-filtered retrieval (`user_context`).
+          - False -> ReActAgent (default): tool-calling loop supporting both internal RAG
+                     and `tavily_web_search`; streams via `_FinalAnswerStreamParser`.
+        """
         use_langgraph = self.config.get_query_config("features.use_langgraph", False) is True
         if use_langgraph:
-            agent = self._get_langgraph_agent()
-            result = await agent.process_query(user_input, user_id=user_id, session_id=session_id, request_id=request_id)
+            # Initialize LangGraphRAGAgent off the event loop (loads offline models/Neo4j on first call)
+            # so concurrent /health and /chat/histories requests never stall behind cold startup.
+            agent = await asyncio.to_thread(self._get_langgraph_agent)
+            lg_kwargs: Dict[str, Any] = {
+                "user_id": user_id,
+                "session_id": session_id,
+                "request_id": request_id,
+            }
+            # Propagate least-privilege ACL context to Qdrant/Neo4j filters
+            if user_context is not None:
+                lg_kwargs["user_context"] = user_context
+            # Enables direct token-by-token streaming from `_node_generate` (no JSON wrapper)
+            if token_callback is not None:
+                lg_kwargs["token_callback"] = token_callback
+            if preferences is not None:
+                lg_kwargs["preferences"] = preferences
+            result = await agent.process_query(user_input, **lg_kwargs)
         else:
             agent = ReActAgent(self.llm, self.config)
             process_kwargs: Dict[str, Any] = {
@@ -481,6 +563,20 @@ class QueryHandler:
             suggested_questions = response.get("suggested_questions", []) if isinstance(response, dict) else []
             turn_metadata = dict(response.get("metadata", {})) if isinstance(response, dict) else {}
             turn_metadata.setdefault("status", "completed")
+            # Always persist lightweight trace_summary (~200B) & deterministic trace_id
+            # regardless of UI debug toggle, so historical turns remain traceable in Langfuse.
+            resolved_trace_id = trace_id_for_request(request_id)
+            turn_metadata["trace_id"] = resolved_trace_id
+            turn_metadata.setdefault(
+                "trace_summary",
+                {
+                    "trace_id": resolved_trace_id,
+                    "request_id": request_id,
+                    "tools_used": list(turn_metadata.get("tools_used") or []),
+                    "citations_count": len(citations or []),
+                    "status": turn_metadata["status"],
+                },
+            )
 
             await asyncio.to_thread(
                 self.conversation_helper.save_conversation,

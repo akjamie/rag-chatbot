@@ -3,12 +3,58 @@ import re
 from typing import Any, Dict, List, Tuple
 
 
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+_LATIN_RE = re.compile(r"[a-z0-9_]+")
+_MARKER_RE = re.compile(r"\[(\d+)\]")
+
+
 def _tokenize(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9_]+", (text or "").lower()))
+    """CJK-aware tokenizer emitting lowercase alphanumeric tokens and CJK unigrams/bigrams."""
+    low = (text or "").lower()
+    tokens: set[str] = set(_LATIN_RE.findall(low))
+    for chunk in _CJK_RE.findall(low):
+        if len(chunk) == 1:
+            tokens.add(chunk)
+        else:
+            for i in range(len(chunk)):
+                tokens.add(chunk[i])
+                if i + 1 < len(chunk):
+                    tokens.add(chunk[i : i + 2])
+    return tokens
+
+
+def _citation_attribution_score(answer: str, citations: List[Dict[str, Any]], retrieved_doc_ids: List[str]) -> float:
+    """Verify inline `[n]` markers in the answer map to real citations backed by retrieved docs.
+
+    Returns 0.5 when citations exist but the answer omits inline `[n]` references,
+    and 0.0 when citations are missing or reference unretrieved doc IDs.
+    """
+    if not citations:
+        return 0.0
+    valid_markers = set()
+    retrieved_set = set(retrieved_doc_ids or [])
+    for idx, cite in enumerate(citations, start=1):
+        marker = str(cite.get("marker", idx))
+        doc_id = cite.get("doc_id")
+        if retrieved_set and doc_id and doc_id not in retrieved_set:
+            continue
+        valid_markers.add(marker)
+    if not valid_markers:
+        return 0.0
+    used_markers = set(_MARKER_RE.findall(answer or ""))
+    if not used_markers:
+        # Citations exist but answer never references them inline
+        return 0.5
+    matched = used_markers.intersection(valid_markers)
+    return len(matched) / len(used_markers)
 
 
 class SixLayerEvaluator:
-    """Deterministic Six-Layer RAG Evaluator (L0 Parse -> L5 Online Drift)."""
+    """Six-Layer RAG Evaluator (L0 Parse -> L5 Online Drift) with CJK & ACL support."""
+
+    def __init__(self, judge_fn=None):
+        """Optionally accept judge_fn(query, answer, contexts) -> float in [0, 1] for faithfulness."""
+        self.judge_fn = judge_fn
 
     def evaluate_all(self, records: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
         if not records:
@@ -16,7 +62,7 @@ class SixLayerEvaluator:
                 "L0_parse": {"table_fidelity": 0.0, "non_empty_chunk_ratio": 0.0},
                 "L1_retrieval": {"recall_at_10": 0.0, "mrr_at_10": 0.0, "ndcg_at_10": 0.0},
                 "L2_generation": {"faithfulness": 0.0, "citation_coverage": 0.0},
-                "L3_e2e": {"factual_correctness": 0.0, "refusal_accuracy": 0.0},
+                "L3_e2e": {"factual_correctness": 0.0, "refusal_accuracy": 0.0, "acl_leak_rate": 0.0},
                 "L4_trajectory": {"avg_hops": 0.0, "simple_query_hops_ok": 0.0, "tool_accuracy": 0.0},
                 "L5_online": {"adoption_rate": 0.0, "p95_latency_ms": 0.0},
             }
@@ -53,21 +99,34 @@ class SixLayerEvaluator:
         # L2 Generation
         faithfulness_scores, citation_cov_scores = [], []
         for r in records:
-            ans_tokens = _tokenize(r.get("answer", ""))
-            ctx_tokens = _tokenize(" ".join(r.get("retrieved_contexts", [])))
+            ans_text = r.get("answer", "")
+            ctxs = r.get("retrieved_contexts", [])
             if r.get("should_refuse"):
                 faithfulness_scores.append(1.0 if r.get("refusal") else 0.0)
                 citation_cov_scores.append(1.0)
                 continue
-            if ans_tokens and ctx_tokens:
-                faithfulness_scores.append(len(ans_tokens.intersection(ctx_tokens)) / len(ans_tokens))
+            if self.judge_fn is not None and ans_text and ctxs:
+                try:
+                    faithfulness_scores.append(max(0.0, min(1.0, float(self.judge_fn(r.get("query", ""), ans_text, ctxs)))))
+                except Exception:
+                    faithfulness_scores.append(0.0)
             else:
-                faithfulness_scores.append(0.0)
-            citation_cov_scores.append(1.0 if r.get("citations") else 0.0)
+                ans_tokens = _tokenize(ans_text)
+                ctx_tokens = _tokenize(" ".join(ctxs))
+                if ans_tokens and ctx_tokens:
+                    faithfulness_scores.append(len(ans_tokens.intersection(ctx_tokens)) / len(ans_tokens))
+                else:
+                    faithfulness_scores.append(0.0)
+            citation_cov_scores.append(
+                _citation_attribution_score(ans_text, r.get("citations") or [], r.get("retrieved_doc_ids") or [])
+            )
 
-        # L3 E2E
-        correctness_scores, refusal_scores = [], []
+        # L3 E2E (including ACL leakage guard)
+        correctness_scores, refusal_scores, acl_leaks = [], [], []
         for r in records:
+            forbidden = set(r.get("forbidden_doc_ids") or [])
+            retrieved_set = set(r.get("retrieved_doc_ids") or [])
+            acl_leaks.append(1.0 if (forbidden and forbidden.intersection(retrieved_set)) else 0.0)
             if r.get("should_refuse"):
                 is_correct_refusal = 1.0 if r.get("refusal") else 0.0
                 refusal_scores.append(is_correct_refusal)
@@ -114,6 +173,7 @@ class SixLayerEvaluator:
             "L3_e2e": {
                 "factual_correctness": round(sum(correctness_scores) / n, 4),
                 "refusal_accuracy": round(sum(refusal_scores) / n, 4),
+                "acl_leak_rate": round(sum(acl_leaks) / n, 4),
             },
             "L4_trajectory": {
                 "avg_hops": round(sum(hops) / n, 4),
@@ -152,4 +212,8 @@ def check_regression_gate(
             regressions.append(
                 f"{layer}.{metric} regressed by {drop:.4f} (baseline={base_val:.4f}, current={cur_val:.4f}, limit={max_regression:.4f})"
             )
+    # Zero-tolerance ACL leakage gate
+    acl_leak = float(current.get("L3_e2e", {}).get("acl_leak_rate", 0.0))
+    if acl_leak > 0.0:
+        regressions.append(f"L3_e2e.acl_leak_rate must be 0.0 (current={acl_leak:.4f})")
     return len(regressions) == 0, regressions

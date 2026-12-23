@@ -1,35 +1,29 @@
 # Use Python 3.12 slim image as base
 FROM python:3.12-slim
 
-# Set working directory
-WORKDIR /app
-
 # Set environment variables
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
-# Install system dependencies
-#RUN apt-get update && apt-get install -y --no-install-recommends \
-#    build-essential \
-#    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
 
-# Copy requirements first to leverage Docker cache
+# Create non-root runtime user
+RUN groupadd --system appuser && useradd --system --gid appuser --create-home appuser
+
+# Install Python dependencies first to leverage Docker layer cache
 COPY requirements.txt .
-
-# Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Download spaCy model and store it locally
-#RUN python -m spacy download en_core_web_md && \
-#    mkdir -p /app/models/spacy && \
-#    cp -r /usr/local/lib/python3.12/site-packages/en_core_web_md /app/models/spacy/
-
 # Copy application code
-COPY . .
+COPY --chown=appuser:appuser . .
 
-# Expose port
-EXPOSE 8001
+USER appuser
 
-# Command to run the application
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8001"]
+# Expose port matching app.py default
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" || exit 1
+
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

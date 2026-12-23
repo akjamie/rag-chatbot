@@ -56,36 +56,8 @@ services:
       timeout: 5s
       retries: 5
 
-  langfuse-db:
-    image: postgres:16-alpine
-    container_name: rag-chatbot-langfuse-db
-    profiles: ["observability"]
-    environment:
-      POSTGRES_USER: ${LANGFUSE_PG_USER:-langfuse}
-      POSTGRES_PASSWORD: ${LANGFUSE_PG_PASSWORD:-devlangfusepass}
-      POSTGRES_DB: ${LANGFUSE_PG_DB:-langfuse}
-    volumes:
-      - langfuse_postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-langfuse}"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  langfuse:
-    image: langfuse/langfuse:2
-    container_name: rag-chatbot-langfuse
-    profiles: ["observability"]
-    depends_on:
-      langfuse-db:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: postgresql://${LANGFUSE_PG_USER:-langfuse}:${LANGFUSE_PG_PASSWORD:-devlangfusepass}@langfuse-db:5432/${LANGFUSE_PG_DB:-langfuse}
-      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-devnextauthsecret}
-      SALT: ${LANGFUSE_SALT:-devlangfusesalt}
-      NEXTAUTH_URL: http://localhost:3000
-    ports:
-      - "127.0.0.1:3000:3000"
+  # Observability (Langfuse v3) is reused from code-review-orchestrator/docker-compose.langfuse.yml
+  # at http://localhost:3000 to avoid running duplicate stacks or port 3000 conflicts.
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
@@ -114,5 +86,4 @@ volumes:
   redis_data:
   qdrant_data:
   neo4j_data:
-  langfuse_postgres_data:
   keycloak_data:

@@ -32,10 +32,10 @@ GUIDELINES FOR GENERATING QUESTIONS:
 - Problem-solving: "What strategies could..."
 
 5. FORMATTING RULES:
-- Make questions concise (15 words max)
-- Start with question words (What, How, Why, etc.)
-- Ensure questions are self-contained
+- Match the language of ANSWER PROVIDED (if the answer is in Chinese, write ALL questions in Simplified Chinese; if in English, write in English)
+- Return ONLY the {max_questions} questions, one per line — NO intro text, NO preamble, NO numbering
+- Make questions concise and self-contained
 - Avoid yes/no questions
 - Use natural, conversational language
 
-Generate {max_questions} questions that would most benefit the user's understanding: 
+Output ONLY the {max_questions} follow-up questions:

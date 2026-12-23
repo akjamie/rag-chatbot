@@ -167,4 +167,16 @@ def submit_message_feedback(
         raise HTTPException(status_code=503, detail="Database unavailable")
     if not updated:
         raise HTTPException(status_code=404, detail="Message not found")
+    try:
+        from observability.otel_tracer import RAGTracer
+
+        trace_id = (updated.get("request_id") if isinstance(updated, dict) else None) or message_id
+        RAGTracer.from_config(base_config).export_score(
+            trace_id=trace_id,
+            name="user_feedback",
+            value=1.0 if body.liked else 0.0,
+            comment=body.reason,
+        )
+    except Exception as exc:
+        logger.debug(f"Feedback score export skipped for {message_id}: {exc}")
     return updated

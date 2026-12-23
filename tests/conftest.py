@@ -52,9 +52,11 @@ app:
 
 @pytest.fixture(scope="session", autouse=True)
 def load_env():
-    """Load environment variables for testing"""
+    """Load environment variables for testing without leaking spans or forcing live OIDC in legacy route tests."""
     env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
     dotenv.load_dotenv(env_path)
+    os.environ["OBSERVABILITY_PROVIDERS"] = "none"
+    os.environ["AUTH_MODE"] = "demo"
 
 @pytest.fixture
 def db_manager():

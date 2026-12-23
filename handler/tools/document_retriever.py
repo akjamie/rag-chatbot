@@ -20,7 +20,11 @@ _HYBRID_ENCODER_CACHE: Dict[str, Any] = {}
 
 
 def build_qdrant_acl_filter(user_context: Optional[Dict[str, Any]] = None):
-    """Build Qdrant pre-filter enforcing status=='INDEXED' and ACL/tier/sensitivity."""
+    """Build Qdrant pre-filter enforcing status=='INDEXED' and fail-closed ACL/tier/sensitivity.
+
+    Always filters out unindexed/quarantined docs even when `user_context` is None.
+    When `acl_groups` is present (even empty), restricts matches strictly via `MatchAny`.
+    """
     from qdrant_client.http.models import FieldCondition, Filter, MatchAny, MatchValue
 
     must_conditions = [
@@ -28,8 +32,13 @@ def build_qdrant_acl_filter(user_context: Optional[Dict[str, Any]] = None):
     ]
     ctx = user_context or {}
     if "acl_groups" in ctx and ctx["acl_groups"] is not None:
+        groups = [str(g) for g in ctx["acl_groups"] if str(g).strip()]
         must_conditions.append(
-            FieldCondition(key="metadata.acl_groups", match=MatchAny(any=list(ctx["acl_groups"])))
+            FieldCondition(key="metadata.acl_groups", match=MatchAny(any=groups))
+        )
+    if ctx.get("tenant_id"):
+        must_conditions.append(
+            FieldCondition(key="metadata.tenant_id", match=MatchValue(value=str(ctx["tenant_id"])))
         )
     sensitivities = ctx.get("allowed_sensitivities")
     if sensitivities:
@@ -153,7 +162,15 @@ class DocumentRetriever(BaseTool):
             )
 
             user_context = kwargs.get("user_context")
-            with tracer.trace_span("retrieve", {"rag.query.length": len(query), "rag.retrieval.max_k": max_documents}) as retrieve_span:
+            with tracer.trace_span(
+                "retrieve",
+                {
+                    "rag.query.length": len(query),
+                    "rag.retrieval.max_k": max_documents,
+                    "langfuse.observation.input": query,
+                    "rag.retrieval.acl_groups": list((user_context or {}).get("acl_groups") or []),
+                },
+            ) as retrieve_span:
                 # 1. Query Expansion (respects search.query_expansion_enabled in config)
                 if self.config.get_query_config("search.query_expansion_enabled", True):
                     expanded_queries = self.query_expander.expand_query(query)
@@ -167,27 +184,21 @@ class DocumentRetriever(BaseTool):
                 # 2. Vector Search with all queries in parallel using shared executor
                 vector_results = []
 
-                def _search_single(q: str):
-                    if (
-                        self.config.get_query_config("search.hybrid_enabled", False)
-                        and hasattr(self.vectorstore, "client")
-                        and hasattr(self.vectorstore, "collection_name")
-                    ):
-                        return self._hybrid_qdrant_search(q, max_documents, user_context=user_context)
-                    qdrant_filter = build_qdrant_acl_filter(user_context) if user_context is not None else None
-                    if qdrant_filter is not None:
-                        try:
-                            results = self.vectorstore.similarity_search_with_score(
-                                query=q,
-                                k=max_documents,
-                                filter=qdrant_filter,
+                def _dense_fallback(q: str):
+                    qdrant_filter = build_qdrant_acl_filter(user_context)
+                    try:
+                        results = self.vectorstore.similarity_search_with_score(
+                            query=q,
+                            k=max_documents,
+                            filter=qdrant_filter,
+                        )
+                    except TypeError:
+                        # Fail-closed: only allow filter-less call when store is a simple test fake without ACL enforcement
+                        if user_context is not None:
+                            self.logger.error(
+                                "Vector store rejected ACL filter kwarg; failing closed to prevent unauthorized retrieval."
                             )
-                        except TypeError:
-                            results = self.vectorstore.similarity_search_with_score(
-                                query=q,
-                                k=max_documents,
-                            )
-                    else:
+                            return []
                         results = self.vectorstore.similarity_search_with_score(
                             query=q,
                             k=max_documents,
@@ -198,12 +209,40 @@ class DocumentRetriever(BaseTool):
                         docs.append(doc)
                     return docs
 
+                def _search_single(q: str):
+                    # Try Qdrant native dense+sparse hybrid search (RRF) first; if the optional
+                    # FlagEmbedding encoder fails to import/load, degrade cleanly to ACL-filtered
+                    # dense search rather than crashing the request.
+                    if (
+                        self.config.get_query_config("search.hybrid_enabled", False)
+                        and hasattr(self.vectorstore, "client")
+                        and hasattr(self.vectorstore, "collection_name")
+                    ):
+                        try:
+                            return self._hybrid_qdrant_search(q, max_documents, user_context=user_context)
+                        except Exception as hybrid_exc:
+                            self.logger.warning(
+                                f"Hybrid Qdrant search unavailable ({type(hybrid_exc).__name__}: {hybrid_exc}); "
+                                "falling back to ACL-filtered dense search."
+                            )
+                            return _dense_fallback(q)
+                    return _dense_fallback(q)
+
                 for docs in self._executor.map(_search_single, all_queries):
                     vector_results.extend(docs)
 
                 # 3. Graph Database Search (if enabled)
                 if self.config.get_query_config("search.graph_search_enabled", False):
-                    graph_results = self.graph_store_helper.find_related_chunks(query, max_documents)
+                    try:
+                        graph_results = self.graph_store_helper.find_related_chunks(
+                            query, max_documents, user_context=user_context
+                        )
+                    except TypeError:
+                        graph_results = (
+                            []
+                            if user_context is not None
+                            else self.graph_store_helper.find_related_chunks(query, max_documents)
+                        )
                     self.logger.debug(f"Graph search results: {graph_results}")
                     vector_results.extend(graph_results)
 
@@ -213,10 +252,22 @@ class DocumentRetriever(BaseTool):
                     hypothetical = hyp_gen.generate(query)
                     self.logger.debug(f"Hypothetical answer: {hypothetical}")
                     if hypothetical:
-                        hyp_results = self.vectorstore.similarity_search_with_score(
-                            query=hypothetical,
-                            k=max_documents
-                        )
+                        hyp_filter = build_qdrant_acl_filter(user_context)
+                        try:
+                            hyp_results = self.vectorstore.similarity_search_with_score(
+                                query=hypothetical,
+                                k=max_documents,
+                                filter=hyp_filter,
+                            )
+                        except TypeError:
+                            hyp_results = (
+                                []
+                                if user_context is not None
+                                else self.vectorstore.similarity_search_with_score(
+                                    query=hypothetical,
+                                    k=max_documents,
+                                )
+                            )
                         for doc, score in hyp_results:
                             doc.metadata["vector_score"] = score
                             vector_results.append(doc)
@@ -225,8 +276,21 @@ class DocumentRetriever(BaseTool):
                 merged_results = self._deduplicate_results(vector_results)
 
                 # 6. Rerank using appropriate method
-                with tracer.trace_span("rerank", {"rag.rerank.enabled": self.rerank_enabled, "rag.rerank.candidates": len(merged_results)}):
+                with tracer.trace_span(
+                    "rerank",
+                    {
+                        "rag.rerank.enabled": self.rerank_enabled,
+                        "rag.rerank.candidates": len(merged_results),
+                        "langfuse.observation.input": {"query": query, "candidate_count": len(merged_results)},
+                    },
+                ) as rerank_span:
                     reranked_results = self._rerank_documents(query, merged_results)
+                    top_score = max(
+                        (float(d.metadata.get("relevance_score", 0.0) or 0.0) for d in reranked_results),
+                        default=0.0,
+                    )
+                    rerank_span.set_attribute("rag.rerank.top_score", round(top_score, 4))
+                    rerank_span.set_attribute("langfuse.observation.output", {"top_score": round(top_score, 4), "threshold": relevance_threshold})
 
                 # 7. Filter and return top results using unified relevance_score semantics
                 final_results = [
@@ -240,6 +304,10 @@ class DocumentRetriever(BaseTool):
                 ]
                 retrieve_span.set_attribute("rag.retrieval.doc_ids", [d for d in doc_ids if d])
                 retrieve_span.set_attribute("rag.retrieval.count", len(final_results))
+                retrieve_span.set_attribute(
+                    "langfuse.observation.output",
+                    {"count": len(final_results), "doc_ids": [d for d in doc_ids if d][:10]},
+                )
 
             self.logger.info(
                 f"Retrieved {len(final_results)} relevant documents "

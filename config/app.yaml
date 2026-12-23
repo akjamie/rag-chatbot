@@ -59,18 +59,19 @@ app:
         detect_from_query: true
         include_metadata: true
     features:
-      debug_trace_enabled: false
+      debug_trace_enabled: true
+      use_langgraph: true
     metrics:
       enabled: true
       store_in_db: true
       log_level: "INFO"
   proxy:
-    enabled: true
+    enabled: false
     no_proxy: "localhost,127.0.0.1,.aliyuncs.com"
-    http_proxy: "http://127.0.0.1:7890"
-    https_proxy: "http://127.0.0.1:7890"
+    http_proxy: ""
+    https_proxy: ""
   logging.level:
-    root: "DEBUG"  # default for all packages including project and libraries
+    root: "INFO"  # override via env/local config when debugging
     utils.lock: "WARNING"
     langchain: "WARNING"
     httpx: "WARNING"
