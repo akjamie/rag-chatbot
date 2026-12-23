@@ -1,0 +1,93 @@
+"""HTTP client adapters for the standalone BGE-M3 embedding & reranker service.
+
+WHY: Lets rag-chatbot call the shared inference microservice over HTTP while
+implementing the exact same embed_query / embed_documents / compute_score
+interfaces expected by LangChain, Qdrant helpers, and RerankerAdapter.
+When EMBEDDING_SERVICE_URL / RERANK_SERVICE_URL are unset, CommonConfig falls
+back transparently to in-process model loading.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import List, Optional, Sequence, Tuple
+
+import httpx
+
+
+def _default_timeout() -> float:
+    raw = os.getenv("INFERENCE_SERVICE_TIMEOUT_SECONDS", "30")
+    try:
+        return max(1.0, float(raw))
+    except ValueError:
+        return 30.0
+
+
+class RemoteEmbeddingClient:
+    """LangChain-compatible Embeddings client backed by POST /embed."""
+
+    def __init__(
+        self,
+        base_url: str,
+        model_name: str = "BAAI/bge-m3",
+        timeout: Optional[float] = None,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.model_name = model_name
+        self.timeout = timeout if timeout is not None else _default_timeout()
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+        url = f"{self.base_url}/embed"
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(url, json={"texts": list(texts), "normalize": True})
+            resp.raise_for_status()
+            payload = resp.json()
+        embeddings = payload.get("embeddings")
+        if not isinstance(embeddings, list) or len(embeddings) != len(texts):
+            raise ValueError(
+                f"Invalid /embed response from {url}: expected {len(texts)} vectors"
+            )
+        return embeddings
+
+    def embed_query(self, text: str) -> List[float]:
+        return self.embed_documents([text])[0]
+
+
+class RemoteRerankerClient:
+    """Reranker backend compatible with RerankerAdapter and FlagReranker."""
+
+    def __init__(
+        self,
+        base_url: str,
+        model_name: str = "BAAI/bge-reranker-v2-m3",
+        timeout: Optional[float] = None,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.model_name = model_name
+        self.timeout = timeout if timeout is not None else _default_timeout()
+
+    def compute_score(
+        self,
+        pairs: Sequence[Tuple[str, str]],
+        normalize: bool = True,
+    ) -> List[float]:
+        if not pairs:
+            return []
+        query = pairs[0][0]
+        documents = [doc for _, doc in pairs]
+        url = f"{self.base_url}/rerank"
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                url,
+                json={"query": query, "documents": documents, "normalize": normalize},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        scores = payload.get("scores")
+        if not isinstance(scores, list) or len(scores) != len(documents):
+            raise ValueError(
+                f"Invalid /rerank response from {url}: expected {len(documents)} scores"
+            )
+        return [float(s) for s in scores]

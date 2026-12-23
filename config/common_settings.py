@@ -99,16 +99,25 @@ class CommonConfig:
 
         if self.config["app"]["models"]["embedding"].get("type") == "huggingface":
             model_name = self.config["app"]["models"]["embedding"].get("model")
-            cached = _EMBEDDING_MODEL_CACHE.get(model_name)
+            service_url = os.getenv("EMBEDDING_SERVICE_URL", "").strip()
+            cache_key = (model_name, service_url or "local")
+            cached = _EMBEDDING_MODEL_CACHE.get(cache_key)
             if cached is not None:
                 return cached
             with _MODEL_CACHE_LOCK:
-                cached = _EMBEDDING_MODEL_CACHE.get(model_name)
+                cached = _EMBEDDING_MODEL_CACHE.get(cache_key)
                 if cached is not None:
                     return cached
-                from langchain_huggingface import HuggingFaceEmbeddings
-                instance = HuggingFaceEmbeddings(model_name=model_name)
-                _EMBEDDING_MODEL_CACHE[model_name] = instance
+                if service_url:
+                    # Route embedding requests to the shared inference microservice
+                    # so rag-chatbot avoids PyTorch/GIL contention and shares weights
+                    # with rag-chatbot-doc-preprocess.
+                    from utils.remote_inference import RemoteEmbeddingClient
+                    instance = RemoteEmbeddingClient(base_url=service_url, model_name=model_name or "BAAI/bge-m3")
+                else:
+                    from langchain_huggingface import HuggingFaceEmbeddings
+                    instance = HuggingFaceEmbeddings(model_name=model_name)
+                _EMBEDDING_MODEL_CACHE[cache_key] = instance
                 return instance
 
         raise RuntimeError("Not found the embedding model type")
@@ -153,7 +162,8 @@ class CommonConfig:
 
         model_type = self.config["app"]["models"]["rerank"].get("type")
         model_name = self.config["app"]["models"]["rerank"].get("model")
-        cache_key = (model_type, model_name)
+        service_url = os.getenv("RERANK_SERVICE_URL", "").strip()
+        cache_key = (model_type, model_name, service_url or "local")
         cached = _RERANK_MODEL_CACHE.get(cache_key)
         if cached is not None:
             return cached
@@ -165,7 +175,12 @@ class CommonConfig:
 
             from handler.tools.reranker_adapter import Qwen3CausalLMReranker, RerankerAdapter
 
-            if model_type == "cross-encoder" and model_name is not None:
+            if service_url:
+                from utils.remote_inference import RemoteRerankerClient
+                instance = RerankerAdapter(
+                    RemoteRerankerClient(base_url=service_url, model_name=model_name or "BAAI/bge-reranker-v2-m3")
+                )
+            elif model_type == "cross-encoder" and model_name is not None:
                 import torch
                 from sentence_transformers import CrossEncoder
                 instance = CrossEncoder(model_name, max_length=1024, activation_fn=torch.nn.Sigmoid())
