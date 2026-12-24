@@ -45,13 +45,12 @@ flowchart TD
     Q["User Query<br/>(sess_&lt;ulid&gt; / req_&lt;ulid&gt;)"] --> R["route"]
     R -->|"direct greeting"| G["generate<br/>(native llm.astream)"]
     R -->|"domain query"| RET["retrieve<br/>Qdrant dense+sparse + RRF<br/>+ BGE rerank + Neo4j ACL"]
-    RET --> EV["crag_eval"]
-    EV -->|"good evidence"| G
-    EV -->|"weak &amp; docs &gt; 0"| REF["refine<br/>(query rewrite)"] --> RET
-    EV -->|"0 docs &amp; non-strict"| WEB["web_search fallback<br/>(Tavily)"] --> G
-    EV -->|"0 docs &amp; strict"| NO["refusal<br/>(insufficient evidence)"]
+    RET --> EV["crag_eval<br/>(score check:<br/>correct / ambiguous / incorrect)"]
+    EV -->|"correct"| G
+    EV -->|"ambiguous / low-score &amp; docs &gt; 0"| REF["refine<br/>(query rewrite)"] --> RET
+    EV -->|"incorrect, 0 docs &amp; non-strict"| WEB["web_search fallback<br/>(Tavily)"] --> G
+    EV -->|"0 docs &amp; strict<br/>(returns refusal inside generate)"| G
     G --> POST["postprocess<br/>citations, follow-ups,<br/>trace_summary, flywheel"]
-    NO --> POST
 ```
 
 - **Zero wasted retries**: `0`-doc KB retrieval skips multi-hop `refine` and goes straight to `web_search` or `refusal`.
