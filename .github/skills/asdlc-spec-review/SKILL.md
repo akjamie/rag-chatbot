@@ -126,6 +126,8 @@ Classify each finding:
 - **🟡 Major** — Ambiguous scenario, unhandled edge case, unverified assumption on external API (`[UNVERIFIED]`), missing design ground truth reference. Should be resolved or acknowledged before approval.
 - **🟢 Advisory** — Clarity or style improvements. Does not block.
 
+> **Verdict consistency rule**: If **any** unresolved `🔴 Blocker` or `🟡 Major` finding exists, verdict MUST be `NEEDS_REVISION` (never emit `APPROVE` with open Majors). Put truly non-blocking notes under `🟢 Advisory`.
+
 ---
 
 ### Step 5: Deliver Review (Post PR Comment or Print Locally)
@@ -150,6 +152,7 @@ Format the comment body strictly as (keeping the hidden `<!-- asdlc:review-round
 ## 🤖 AI Spec Review — `<CHANGE_ID>`
 
 > **Reviewer**: AI Independent Spec Reviewer (`asdlc-spec-review`)
+> **Skill Version**: `<cliVersion from .asdlc/harness.lock or asdlc --version>`
 > **Commit SHA**: <headRefOid>
 > **Verdict**: ✅ APPROVE | 🔴 NEEDS_REVISION
 

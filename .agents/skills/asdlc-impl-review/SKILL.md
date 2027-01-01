@@ -204,6 +204,7 @@ Evaluate the diff against all five dimensions, informed by `REVIEW.md` and spec 
 - **Resource leaks**: Are HTTP connections, file handles, and streams properly closed?
 - **Retry / timeout**: Are upstream HTTP calls wrapped with timeouts to prevent hanging?
 - **Observability**: Are structured log statements present at entry and exit of key operations? Are PII fields excluded from logs?
+- **CI out of scope**: Do NOT mark D4 as `⚠️` or `❌` for pre-existing repository CI status / `.github/workflows/*` failures unless this PR directly modifies CI configuration.
 
 #### D5 — Security & Secret Hygiene
 - Are there any hard-coded credentials, API keys, or tokens in the diff?
@@ -219,8 +220,10 @@ Every finding must follow a structured schema with explicit defect attribution s
 
 - **🔴 [Blocker: Introduced]** — Broken AC, test cheating/vacuous mock, regression, hardcoded secret, or resource leak **introduced by this PR**. **Blocks merge.**
 - **🟡 [Major: Introduced]** — Material defect introduced by this PR (scope creep, missing error handling, unhandled edge case). Requires resolution or author justification.
-- **⚪ [Tech Debt: Pre-existing]** — Existing legacy codebase flaw or code smell observed in touched files but **not introduced by this PR**. **DOES NOT block merge.** Documented separately for backlog tracking.
-- **🟢 [Advisory]** — Non-blocking suggestions for readability, naming clarity, or optional polish.
+- **⚪ [Tech Debt: Pre-existing]** — Existing legacy codebase flaw, repo-level CI/tooling gap (e.g., `.github/workflows/*` not yet wiring a new workspace), or code smell **not introduced by this PR** or **outside the PR's declared Impact envelope**. **DOES NOT block merge.** Documented separately for backlog tracking — **never** emit as `🔴 Blocking` or `🟡 Major (Introduced)`, and **never** carry it over from a previous PR as `R1-#1` on an unrelated feature PR.
+- **🟢 [Advisory]** — Non-blocking suggestions for readability, naming clarity, or optional polish within the PR's scope.
+
+> **Verdict consistency rule**: If **any** unresolved `🔴 [Blocker: Introduced]` or `🟡 [Major: Introduced]` finding exists, verdict MUST be `REQUEST_CHANGES` (never emit `APPROVE` with open Majors).
 
 ---
 

@@ -18,19 +18,31 @@ This skill executes **Stage 5 (Apply)** of the Agentic SDLC. It enforces strict 
 
 ## Workflow Sequence
 
-### Step 1: Run the Apply Guard (Pre-Implementation Security Check)
-Before editing any implementation or test code, run the apply guard:
+### Step 1: Run Apply (V2 DAG Runner or V1 Guard-Only)
 
-```powershell
-asdlc apply <CHANGE_ID> [--auto-pr] [--target-branch <ref>] --agent
-```
+- **V2 DAG Runner (Default when `proposal.md` has `## Impact` + Spec ACs or `.sdd/changes/<CHANGE_ID>/tasks.yaml` exists):**
+  Run without `--guard-only` (`asdlc go` is an alias for `asdlc apply`):
+  ```powershell
+  asdlc apply <CHANGE_ID> [--auto-pr] [--runner-mode guided|goal] [--concurrency <N>] [--target-branch <ref>] [--org <org>]
+  asdlc go <CHANGE_ID> [--no-auto-pr] [options]
+  ```
+  `asdlc apply` / `asdlc go` verifies the apply guard (`approvedSha`, `specSha`, tamper defense), compiles `.sdd/changes/<CHANGE_ID>/tasks.yaml` automatically if absent, and executes the worktree-isolated DAG + TDD + independent review loop (`runner.harness` / `runner.review.harness`). (V2 omits `--agent` because the CLI drives the runner directly without `requireAgentRuntime`.)
+  - If `asdlc apply` exits `0` at a `guided` checkpoint (`checkpoint_wave_completed`, `checkpoint_pre_review`, or `risk_escalated_to_guided:*`), summarize the checkpoint state and resume with the same command when ready — **do NOT** start a duplicate manual TDD loop.
+
+- **V1 Guard-Only / In-Session TDD or PR Triage (`--guard-only` / `--from-pr`):**
+  When running in-session serial TDD (legacy V1 changes without `## Impact`/ACs) or PR review triage (Workflow B), pass `--guard-only` (or `--from-pr`):
+  ```powershell
+  asdlc apply <CHANGE_ID> --guard-only [--auto-pr] [--target-branch <ref>] --agent
+  ```
 
 `asdlc apply` deterministically verifies Git-anchored preconditions:
 1. **Target Branch Approved Commit (`approvedSha`)**: Confirms that a commit touching the locked paths (`proposal.md` and `specs/**`) is physically merged into the target branch (`main` or `origin/main`).
 2. **Change State Machine (`ready_for_impl`)**: Confirms `.openspec.yaml` has been transitioned to `status: ready_for_impl` (via `asdlc approve <ID>`).
 3. **Spec Fingerprint Integrity (`specSha`)**: Verifies that the declared `specSha` in `.openspec.yaml` exactly matches the `approvedSha` on the protected branch.
 4. **Working Tree Tamper Defense**: Ensures that locked spec files (`proposal.md`, `specs/**`) have no uncommitted local modifications.
-5. **PR Authority Delegation (`--auto-pr`)**: By default, `apply` operates in **local-only mode** (`autoPr: false`). Supplying `--auto-pr` explicitly delegates authority to automatically create an Implementation PR after verification passes (persisted to `.openspec.yaml`).
+5. **PR Authority Delegation (IDE Host vs CLI `goal` Mode)**:
+   - **IDE Host Mode (`--guard-only --agent`)**: By default, operates in **local-only mode** (`autoPr: false`). Supplying `--auto-pr` explicitly delegates authority to automatically create an Implementation PR after verification passes (persisted to `.openspec.yaml`).
+   - **CLI `goal` Mode (`--runner-mode goal`)**: Automatically verifies, creates a missing `origin` remote repo (`git.org` / `--org` or personal account), and opens the Implementation PR by default once all tasks and independent review pass (pass `--no-auto-pr` to keep local-only).
 
 - If `asdlc apply` fails: **STOP immediately**. Follow the provided hint (e.g. merge Spec PR or run `asdlc approve`).
 - If `asdlc apply` succeeds: Proceed to Step 2.
@@ -172,13 +184,14 @@ Once all tasks in `tasks.md` are marked complete with captured evidence and loca
 
 ---
 
-## Workflow B: Autonomous PR Review Feedback Loop (`--from-pr`)
+## Workflow B: Autonomous PR Review Feedback Loop (`asdlc fix <PR>` / `--from-pr`)
 
-When the user asks to fix PR review comments (e.g., `"fix comments on PR #44"` or `/asdlc:apply <CHANGE_ID> --from-pr 44`), execute the 4-way semantic triage protocol:
+When the user asks to fix PR review comments (e.g., `"fix comments on PR #44"` or `/asdlc-fix 44`), prefer the unified `asdlc fix 44 --agent` (auto-detects Spec vs Implementation PR and change ID). Legacy direct form: `/asdlc:apply <CHANGE_ID> --from-pr 44`. Execute the 4-way semantic triage protocol:
 
 1. **Fetch & Triage Unresolved Threads**:
    ```powershell
-   asdlc apply <CHANGE_ID> --from-pr #<PR_NUMBER> --agent
+   asdlc fix <PR_NUMBER> --agent
+   # legacy: asdlc apply <CHANGE_ID> --from-pr #<PR_NUMBER> --agent
    ```
    This fetches GraphQL `reviewThreads`, PR comments, and `reviewDecision`, and computes the current round (`Round <N> of 3`) from `<!-- asdlc:review-round:<N> -->` anchors and `(ref: #PRRT_...)` commit trailers.
 2. **Execute Per-Category Actions**:

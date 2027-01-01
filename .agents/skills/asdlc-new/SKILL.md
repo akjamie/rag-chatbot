@@ -61,11 +61,11 @@ Follow this strict discovery sequence:
    - Note the **Architectural Hubs (god nodes)** that this change touches.
    - Review existing functions, types, and exported symbols. Never guess: ground internal assumptions in real paths from `explore.md`.
 2. **Policy Guard & Targeted External Search (Enabled by Default)**:
-   - **Enterprise Egress Policy Guard**: Check `.sdlc/policy.yaml` before executing any external web or API doc search.
-     - **Default is ENABLED (`allow`)**: External web search is enabled by default. If `web_search` is omitted, unspecified, or set to `allow` in `.sdlc/policy.yaml`, search is permitted and encouraged for grounding 3rd-party APIs, vendor SDKs, and specs.
-     - **Strict Egress Deny**: Search is blocked **ONLY if `.sdlc/policy.yaml` explicitly sets `web_search: deny`** (for air-gapped / offline enterprise environments).
+   - **Enterprise Egress Policy Guard**: Check `.sdd/policy.yaml` before executing any external web or API doc search.
+     - **Default is ENABLED (`allow`)**: External web search is enabled by default. If `web_search` is omitted, unspecified, or set to `allow` in `.sdd/policy.yaml`, search is permitted and encouraged for grounding 3rd-party APIs, vendor SDKs, and specs.
+     - **Strict Egress Deny**: Search is blocked **ONLY if `.sdd/policy.yaml` explicitly sets `web_search: deny`** (for air-gapped / offline enterprise environments).
        In that case, emit:
-       `[POLICY] External search disabled by .sdlc/policy.yaml (web_search: deny); proceeding with local context only.`
+       `[POLICY] External search disabled by .sdd/policy.yaml (web_search: deny); proceeding with local context only.`
        Tag any external API assumptions in `clarifications.md` and `design.md` with `[UNVERIFIED: policy_denied]`.
    - **Authoritative Fact Lookup** (when search is allowed / default):
      If the requirement references 3rd-party APIs, vendor SDKs, protocols, or external library specs (e.g. Amap, Weather APIs, Maps, Payment Gateways):
@@ -101,6 +101,7 @@ Once `## Open questions` in `clarifications.md` is empty, author the change docu
 
 1. **`proposal.md`**:
    - Sections: `## Why`, `## What Changes`, `## Capabilities`, `## Impact`, `## Out of Scope`, `## Dependencies & Assumptions`.
+   - `## Impact` **MUST** include a fenced ````yaml` `paths:` block listing repo-relative scope globs (avoid broad single-segment globs like `**` or `src/**`) — `asdlc lint` validates this envelope and `asdlc apply` compiles `.sdd/changes/<SLUG>/tasks.yaml` from it at implementation start (do not pre-create `.sdd/` during `new`).
    - 1-2 pages maximum. Focus on **WHY**, not code implementation details.
 
 2. **`design.md` (Technical Design Document - Mandatory for UI & Complex Systems)**:
@@ -143,5 +144,7 @@ Once `## Open questions` in `clarifications.md` is empty, author the change docu
 
 ### Step 5: Transition to Implementation / Review (Two-Track Lifecycle)
 Once artifacts are written, guide the developer based on the change's governance level (`asdlc status <SLUG>`):
-- **Track A (L2 / L3 or `spec-first`)**: Run `/asdlc:lint <SLUG>` to verify BDD scenarios and open a Spec PR (`asdlc pr <SLUG>`). After merge, run `asdlc approve <SLUG>`.
-- **Track B (L0 / L1 under supervised/auto)**: Draft `tasks.md` and proceed directly to `/asdlc:apply <SLUG>` to begin the TDD loop (standalone Spec PR and `asdlc approve` are waived; combined PR opened after verify).
+- **Track A (L2 / L3 or `spec-first`)**:
+  - **IDE Skills Mode**: Complete `grill-me` conversationally with the author, run `/asdlc:lint <SLUG>` to verify BDD scenarios, and guide the user to open a Spec PR (`asdlc pr <SLUG>`). After merge, run `asdlc approve <SLUG>`.
+  - **CLI Standalone Mode (`runner.mode = goal`)**: Once `asdlc lint <SLUG>` passes, `asdlc new` automatically cuts `spec/<SLUG>`, creates a missing `origin` remote repo (`git.org` or personal account), and opens the Spec PR (pass `--no-auto-pr` to disable).
+- **Track B (L0 / L1 under supervised/auto)**: Draft `tasks.md` and proceed directly to `/asdlc:apply <SLUG>` (or `asdlc go <SLUG>` in CLI) to begin the TDD loop (standalone Spec PR and `asdlc approve` are waived; combined PR opened after verify).
