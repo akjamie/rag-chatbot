@@ -1,0 +1,12 @@
+schema: agentic-repo-change
+created: 2027-01-01
+requirement: "Chatbot multimodal session attachments (image paste and file upload) with MinIO storage, AttachmentReaderTool, ChatQwenCompatible multimodal support, Attachment-Aware Router, and 30-day retention cleanup Chatbot 图片粘贴与文件附件 E2E 方案（Review 修订版 · Track A 设计输入）"
+grillMode: "none"
+changeType: "change"
+workflowMode: "spec-first"
+governanceMode: "auto"
+level: "L2"
+levelReason: "bounded local module change"
+sourceBranch: "main"
+sourceRef: "origin/main"
+sourceSha: "48334e59d4d95fd4a9a44c23daca0e6134d01975"
