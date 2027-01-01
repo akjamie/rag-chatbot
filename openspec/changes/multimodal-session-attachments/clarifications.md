@@ -43,3 +43,11 @@ Enable pure chatbot session multimodal attachments (image paste and document upl
 
 ## Open questions
 <!-- (none) -->
+
+## Review round 1 clarifications (PR #41)
+- HTTP status mapping explicitly pinned in `design.md §3.1` (`413`, `415`, `409`, `410`, `403`, `429`, `422` for inline parse failure with stored `status: "failed"`, `201` async on `>5s` timeout).
+- `POST` auto-creates a missing `conversation_id` owned by `user.user_id` (`403` if owned by another user).
+- Quota defaults pinned (configurable): `20` uploads/min/user (Redis), `100` uploads/day and `200 MB`/day per user, `20` active attachments/conversation.
+- Vision budget pinned to `<= 4` pages/images per turn; deterministic server-side long-edge cap pinned to `2048px`.
+- Hybrid KB/SOP intent trigger pinned to `adaptive_router.py` regex (`SOP|规范|流程|制度|policy|knowledge base|内部文档`, case-insensitive).
+- Daily `APScheduler` reaper includes Rule 4 for expired attachments in still-active sessions (`extracted_text = NULL` + MinIO object delete; Bucket Lifecycle as independent backstop).

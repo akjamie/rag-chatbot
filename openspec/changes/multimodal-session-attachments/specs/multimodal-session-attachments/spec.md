@@ -41,7 +41,7 @@ The system SHALL support an optional `llm.vision_model` setting in `config/app.y
 - [ ] AC2: Unit test verifies probe is skipped when `features.attachments_enabled` is `false` (test: tests/unit/test_vision_probe.py)
 
 ### Requirement: Attachment Storage, Validation, and Single Transport Path
-All uploaded images and files MUST be stored in MinIO (S3-compatible via `boto3`) and NEVER sent as inline Base64 inside `/chat/stream`. The ingest path (`AttachmentStorage`) SHALL validate MIME magic numbers against an explicit allowlist, enforce size and combined per-message limits (`<= 4` images AND `<= 5` documents, `<= 25 MB` total; images `<= 10 MB`; text/code/log `<= 256 KB`; docs `<= 20 MB`, hard cap `200` pages), sanitize filenames, and use `Pillow` exclusively during ingest to enforce `Image.MAX_IMAGE_PIXELS <= 25_000_000`, strip EXIF metadata, and cap long edges (`<= 1600px` / `2048px`).
+All uploaded images and files MUST be stored in MinIO (S3-compatible via `boto3`) and NEVER sent as inline Base64 inside `/chat/stream`. The ingest path (`AttachmentStorage`) SHALL validate MIME magic numbers against the explicit allowlist (images: `png`, `jpeg`, `webp`; text/code/log: `.txt`, `.md`, `.log`, `.json`, `.yaml`, `.yml`, `.xml`, `.csv`, `.py`, `.java`, `.js`, `.ts`, `.sql` UTF-8 with no NUL bytes; docs: `.pdf` `%PDF-` header, `.docx`/`.pptx`/`.xlsx` OOXML ZIP header + format part), enforce size and combined per-message limits (`<= 4` images AND `<= 5` documents, `<= 25 MB` total; images `<= 10 MB`; text/code/log `<= 256 KB`; docs `<= 20 MB`, hard cap `200` pages), sanitize filenames, and use `Pillow` exclusively during ingest to enforce `Image.MAX_IMAGE_PIXELS <= 25_000_000`, strip EXIF metadata, and re-encode oversized images to a deterministic server-side long-edge cap of `2048px`.
 
 #### Scenario: Unsupported magic bytes rejected
 - **GIVEN** a file renamed to `.png` whose header bytes do not match PNG magic bytes
@@ -64,7 +64,7 @@ All uploaded images and files MUST be stored in MinIO (S3-compatible via `boto3`
 - [ ] AC3: Unit test verifies oversized upload and combined per-message cap rejection (test: tests/unit/test_attachment_validation.py)
 
 ### Requirement: Authenticated Attachment API and ACL Enforcement
-The backend SHALL expose four authenticated endpoints under `/v1/conversations/{conversation_id}/attachments` (`POST`, `GET /{attachment_id}`, `GET /{attachment_id}/preview`, `DELETE /{attachment_id}`) using the unified `{ "error_message", "error_code" }` envelope. Every operation MUST verify `attachment.user_id == user.user_id AND attachment.conversation_id == conversation.id AND conversation.user_id == user.user_id`, appending `tenant_id` equality only when `user.tenant_id` is non-null. Deduplication MUST be scoped strictly to `(conversation_id, sha256)` with zero cross-user deduplication.
+The backend SHALL expose four authenticated endpoints under `/v1/conversations/{conversation_id}/attachments` (`POST`, `GET /{attachment_id}`, `GET /{attachment_id}/preview`, `DELETE /{attachment_id}`) using the unified `{ "error_message", "error_code" }` envelope and the exact HTTP status mapping in `design.md §3.1` (`ATTACHMENT_TOO_LARGE` `413`, `ATTACHMENT_UNSUPPORTED_TYPE` `415`, `ATTACHMENT_NOT_READY` `409`, `ATTACHMENT_EXPIRED` `410`, `ATTACHMENT_FORBIDDEN` `403`, `ATTACHMENT_QUOTA_EXCEEDED` `429`, `PARSE_CORRUPT` `422`, `PARSE_ENCRYPTED` `422`, `PARSE_TIMEOUT` `201` async). On `POST`, if `conversation_id` does not exist, the backend SHALL auto-create it owned by `user.user_id`. Every operation MUST verify `attachment.user_id == user.user_id AND attachment.conversation_id == conversation.id AND conversation.user_id == user.user_id`, appending `tenant_id` equality only when `user.tenant_id` is non-null. Deduplication MUST be scoped strictly to `(conversation_id, sha256)` with zero cross-user deduplication. Upload endpoints MUST enforce configurable quotas (`20` uploads/min/user via Redis, `100` uploads/day and `200 MB`/day per user, `20` active attachments per conversation).
 
 #### Scenario: Cross-user access denied
 - **GIVEN** attachment `att_1` belongs to `user_a` in `conv_a`
@@ -86,14 +86,20 @@ The backend SHALL expose four authenticated endpoints under `/v1/conversations/{
 - **WHEN** `POST /v1/conversations/{conversation_id}/attachments` is called
 - **THEN** the API returns HTTP `201` with `status: "uploaded"` and finishes parsing asynchronously, while `/chat/stream` returns HTTP `409` (`ATTACHMENT_NOT_READY`) if referenced before `ready`
 
+#### Scenario: Upload exceeding quota returns 429
+- **GIVEN** a user has reached the configured rate limit (`20`/min), daily cap (`100` uploads or `200 MB`), or conversation cap (`20` active attachments)
+- **WHEN** the user uploads another file to `POST /v1/conversations/{conversation_id}/attachments`
+- **THEN** the API returns HTTP `429` with `error_code: "ATTACHMENT_QUOTA_EXCEEDED"` and does not persist an object in MinIO
+
 **Acceptance criteria**
-- [ ] AC1: API tests cover `POST`, `GET`, `GET /preview`, `DELETE`, and error envelope format (test: tests/api/test_attachment_routes.py)
+- [ ] AC1: API tests cover `POST`, `GET`, `GET /preview`, `DELETE`, non-existent conversation auto-create, inline parse failure (`422` `PARSE_CORRUPT`/`PARSE_ENCRYPTED`), and exact error HTTP status mappings per `design.md §3.1` (test: tests/api/test_attachment_routes.py)
 - [ ] AC2: Unit tests verify ACL enforcement for cross-user denial and NULL `tenant_id` owner access (test: tests/unit/test_attachment_acl.py)
 - [ ] AC3: Integration test verifies same-conversation `sha256` idempotency and no cross-user dedup (test: tests/api/test_attachment_routes.py)
 - [ ] AC4: API test verifies `> 5s` inline parse returns HTTP `201` with `status: "uploaded"` and `/chat/stream` returns HTTP `409` (`ATTACHMENT_NOT_READY`) when referenced before `ready` (test: tests/api/test_attachment_routes.py)
+- [ ] AC5: API test verifies rate-limit / daily / per-session quota enforcement returns HTTP `429` (`ATTACHMENT_QUOTA_EXCEEDED`) (test: tests/api/test_attachment_routes.py)
 
 ### Requirement: Built-in AttachmentReaderTool with Security Boundaries
-The system SHALL implement `AttachmentReaderTool` under `handler/tools/`, gated by `BaseTool.is_enabled()`, supporting explicit arguments (`attachment_id`, `mode`, `pages`, `section`, `sheet`, `rows`, `query`). Identity fields (`user_id`, `tenant_id`, `conversation_id`) MUST come exclusively from server `user_context` and never from LLM tool arguments. Calling with only `attachment_id` SHALL return a TOC. PDF `vision` mode SHALL render requested pages on demand via `pymupdf`; `.docx`/`.pptx` `vision` mode SHALL extract embedded images without LibreOffice. All returned text, OCR, and tool content MUST escape `</attached_file>` and be wrapped in `<attached_file name="...">...</attached_file>`.
+The system SHALL implement `AttachmentReaderTool` under `handler/tools/`, gated by `BaseTool.is_enabled()`, supporting explicit arguments (`attachment_id`, `mode`, `pages`, `section`, `sheet`, `rows`, `query`). When `attachment_id` is omitted, the tool SHALL select the latest active attachment (`status == 'ready' AND expires_at > now()`, ordered by `created_at DESC, attachment_id DESC`). Single-turn vision rendering/reading MUST be capped at `4` pages/images (`tools.attachment_reader.max_vision_images_per_turn: 4`). Identity fields (`user_id`, `tenant_id`, `conversation_id`) MUST come exclusively from server `user_context` and never from LLM tool arguments. Calling with only `attachment_id` SHALL return a TOC. PDF `vision` mode SHALL render requested pages on demand via `pymupdf`; `.docx`/`.pptx` `vision` mode SHALL extract embedded images without LibreOffice. All returned text, OCR, and tool content MUST escape `</attached_file>` and be wrapped in `<attached_file name="...">...</attached_file>`.
 
 #### Scenario: LLM-supplied identity argument is ignored
 - **GIVEN** the tool is invoked with `user_context` for `user_a`
@@ -116,7 +122,7 @@ The system SHALL implement `AttachmentReaderTool` under `handler/tools/`, gated 
 - [ ] AC3: Unit tests verify TOC-first response and PDF `pymupdf` vs `.docx`/`.pptx` embedded-image paths (test: tests/unit/test_attachment_reader_tool.py)
 
 ### Requirement: Attachment-Aware Router and Trace Status Mapping
-`POST /chat/stream` SHALL compute `resolved_ids = request.attachment_ids ∪ active_session_attachments`. When `resolved_ids` is empty, the system MUST use 100% legacy routing. When non-empty, default queries SHALL bypass KB retrieval and route to direct multimodal chat; queries matching KB/SOP intent (via `LayaSystem1Router` or `adaptive_router.py` keyword regex) SHALL run hybrid retrieval passing the user question plus attachment TOC/summary to existing `document_retriever` without an extra keyword-extraction LLM call. `status_for_trace_frame` MUST map `attachment_reader` to `reading_attachment` **before** the `"retriever" in node` check.
+`POST /chat/stream` SHALL compute `resolved_ids = request.attachment_ids ∪ active_session_attachments` where `active_session_attachments` is the set of rows for the conversation with `status == 'ready' AND expires_at > now()`. When `resolved_ids` is empty, the system MUST use 100% legacy routing. When non-empty, default queries SHALL bypass KB retrieval and route to direct multimodal chat; queries matching the authoritative KB/SOP keyword regex in `adaptive_router.py` (`SOP|规范|流程|制度|policy|knowledge base|内部文档`, case-insensitive) SHALL run hybrid retrieval passing the user question plus attachment TOC/summary to existing `document_retriever` without an extra keyword-extraction LLM call. `status_for_trace_frame` MUST map `attachment_reader` to `reading_attachment` **before** the `"retriever" in node` check.
 
 #### Scenario: Follow-up turn without attachment_ids retains attachment routing
 - **GIVEN** conversation `conv_1` already has a `ready`, non-expired attachment
@@ -139,7 +145,7 @@ The system SHALL implement `AttachmentReaderTool` under `handler/tools/`, gated 
 - [ ] AC3: Unit test verifies `status_for_trace_frame` ordering for `attachment_reader` (test: tests/handler/test_live_trace_streaming.py)
 
 ### Requirement: Configurable 30-Day Retention and Dead-Session Cleanup
-The system SHALL store `status` as `uploaded | ready | failed` only and derive `expired` lazily from `expires_at` (purging `extracted_text` on expiry). A daily `APScheduler` job (supporting `dry_run` and batched deletion) SHALL clean up: (1) orphaned empty sessions (`message_count = 0`, `updated_at < now() - 24h`), (2) soft-deleted sessions past `conversations.purge_grace_days` (default `7`), and (3) inactive sessions past `conversations.inactive_retention_days` (default `30`, aligned with `attachments.retention_days = 30`; `0` disables).
+The system SHALL store `status` as `uploaded | ready | failed` only and derive `expired` lazily from `expires_at <= now()`. A daily `APScheduler` job (supporting `dry_run` and batched deletion) SHALL execute four rules: (1) orphaned empty sessions (`message_count = 0`, `updated_at < now() - 24h`), (2) soft-deleted sessions past `conversations.purge_grace_days` (default `7`), (3) inactive sessions past `conversations.inactive_retention_days` (default `30`, aligned with `attachments.retention_days = 30`; `0` disables), and (4) expired attachments in still-active sessions (`expires_at <= now()` with `extracted_text IS NOT NULL` or MinIO object remaining), setting `extracted_text = NULL` and deleting the MinIO object (with MinIO Bucket Lifecycle as an independent 30-day safety backstop).
 
 #### Scenario: Expired attachment returns ATTACHMENT_EXPIRED
 - **GIVEN** an attachment row whose `expires_at` is in the past
@@ -157,9 +163,9 @@ The system SHALL store `status` as `uploaded | ready | failed` only and derive `
 
 ## Constraints & NFRs
 
-- **Performance**: 10 MB upload p95 `<= 1s`; 50-page PDF parse p95 `<= 5s`; attachment gate overhead `<= 50ms`; vision turn target `<= 1.5x` plain-text turn.
-- **Budgets**: `text` tool return `<= 6k tokens`; `vision` tool turn `3-4` pages/images; direct text/code injection `<= 24k tokens`.
-- **Security**: Zero `data:image`/`base64,` in logs, SSE traces, or Langfuse; Redis upload rate limiting; `features.attachments_enabled` instant rollback kill-switch.
+- **Performance (PO-accepted manual benchmark targets, verified in Phase 2 E2E)**: 10 MB upload p95 `<= 1s`; 50-page PDF parse p95 `<= 5s`; attachment gate overhead `<= 50ms`; vision turn target `<= 1.5x` plain-text turn.
+- **Budgets**: `text` tool return `<= 6k tokens`; `vision` tool turn `<= 4` pages/images; direct text/code injection `<= 24k tokens`; server image long-edge cap `2048px`.
+- **Security**: Zero `data:image`/`base64,` in logs, SSE traces, or Langfuse; Redis upload rate limiting (`20`/min/user), daily (`100` uploads / `200 MB`), and per-session (`20` active) quotas; `features.attachments_enabled` instant rollback kill-switch.
 - **Metrics**: `attachment_upload_rejected_total{reason}`, `attachment_parse_duration_ms`, `attachment_vision_pages_per_turn`, `attachment_expired_hits_total`.
 
 ## Out of Scope
@@ -175,3 +181,4 @@ The system SHALL store `status` as `uploaded | ready | failed` only and derive `
 - **Unit**: `test_qwen_chat_multimodal.py`, `test_vision_probe.py`, `test_attachment_validation.py`, `test_attachment_storage.py`, `test_attachment_acl.py`, `test_attachment_reader_tool.py`, `test_attachment_router.py`, `test_retention_cleanup.py`, `test_live_trace_streaming.py`.
 - **API / Integration**: `tests/api/test_attachment_routes.py` using mocked/testcontainer S3 + test PG DB (`tests/conftest.py` pattern).
 - **Regression**: Re-run existing `tests/handler/test_langgraph_hybrid_rag.py` and `tests/handler/test_live_trace_streaming.py` to guarantee zero regression on no-attachment queries.
+- **Phase 2 E2E checklist (manual/Playwright with companion UI)**: (1) pasted screenshot accurately referenced in answer; (2) 50-page PDF query for page 3 triggers vision only on page 3; (3) round-2 follow-up without `attachment_ids` retains attachment routing; (4) expired attachment returns `410 ATTACHMENT_EXPIRED` and renders greyed-out chip.

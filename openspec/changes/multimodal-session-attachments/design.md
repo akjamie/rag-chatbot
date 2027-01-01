@@ -50,13 +50,13 @@ Three lightweight backend components:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/v1/conversations/{conversation_id}/attachments` | Multipart upload. Writes to MinIO, inserts PG row (`uploaded`), runs inline parse (`<= 5s` budget; overflows to background thread). Returns `201`. |
+| `POST` | `/v1/conversations/{conversation_id}/attachments` | Multipart upload. Auto-creates conversation if absent (owned by `user.user_id`); returns `403` if owned by another user. Writes to MinIO, inserts PG row (`uploaded`), runs inline parse (`<= 5s` budget; timeout returns `201` with `status: "uploaded"` and finishes async; inline parse failure persists `status: "failed"` + `error_code` and returns `422`). |
 | `GET` | `/v1/conversations/{conversation_id}/attachments/{attachment_id}` | Metadata & parse status polling (`uploaded \| ready \| failed`, lazy `expired` flag). |
 | `GET` | `/v1/conversations/{conversation_id}/attachments/{attachment_id}/preview` | Re-validates `get_current_user` + ACL and streams object bytes with safe `Content-Disposition: ...; filename*=UTF-8''...`. |
 | `DELETE` | `/v1/conversations/{conversation_id}/attachments/{attachment_id}` | Deletes MinIO object and DB row. |
 | `POST` | `/chat/stream` | `QueryRequest` extended with `attachment_ids: list[str] = []`. |
 
-Upload `201` response DTO:
+Upload `201` response DTO (`unit_count` = page count for PDF/PPTX, sheet count for XLSX, top-level section/heading count for DOCX, line-chunk count for text/code/log, `1` for images):
 ```json
 {
   "attachment_id": "att_...",
@@ -66,11 +66,12 @@ Upload `201` response DTO:
   "size_bytes": 102400,
   "page_count": 12,
   "unit_count": 12,
+  "error_code": null,
   "expires_at": "2027-01-31T14:00:00Z"
 }
 ```
 
-Unified error envelope:
+Unified error envelope (with optional `attachment_id` and `status` on `422` parse failures):
 ```json
 {
   "error_message": "Attachment is still being processed.",
@@ -78,7 +79,24 @@ Unified error envelope:
 }
 ```
 
-Error codes: `ATTACHMENT_TOO_LARGE`, `ATTACHMENT_UNSUPPORTED_TYPE`, `ATTACHMENT_NOT_READY` (409), `ATTACHMENT_EXPIRED`, `ATTACHMENT_FORBIDDEN` (403), `ATTACHMENT_QUOTA_EXCEEDED` (429), `PARSE_TIMEOUT`, `PARSE_CORRUPT`, `PARSE_ENCRYPTED`.
+Error code → HTTP status contract:
+
+| `error_code` | HTTP Status | Trigger |
+| --- | --- | --- |
+| `ATTACHMENT_TOO_LARGE` | `413` | File exceeds per-category or combined per-message size cap, or image exceeds `25 MP` decoded pixels |
+| `ATTACHMENT_UNSUPPORTED_TYPE` | `415` | Extension or magic-number header not in allowlist |
+| `ATTACHMENT_NOT_READY` | `409` | `/chat/stream` references an attachment whose `status` is `uploaded` (still parsing) |
+| `ATTACHMENT_EXPIRED` | `410` | Attachment `expires_at <= now()` |
+| `ATTACHMENT_FORBIDDEN` | `403` | Ownership / ACL check failed (`user_id`, `conversation_id`, or non-null `tenant_id`) |
+| `ATTACHMENT_QUOTA_EXCEEDED` | `429` | Redis rate limit or per-user/per-session quota exceeded |
+| `PARSE_CORRUPT` | `422` | Inline parse failed on malformed file (DB row persisted with `status: "failed"`) |
+| `PARSE_ENCRYPTED` | `422` | Password-protected PDF detected (DB row persisted with `status: "failed"`) |
+| `PARSE_TIMEOUT` | `201` (async) | Inline parse exceeded `5s` budget; row stays `status: "uploaded"` and completes in background |
+
+Accepted-format allowlist:
+- **Images**: `png`, `jpeg`, `webp` (validated via magic bytes).
+- **Text / log / code**: `.txt`, `.md`, `.log`, `.json`, `.yaml`, `.yml`, `.xml`, `.csv`, `.py`, `.java`, `.js`, `.ts`, `.sql` (UTF-8 decodable, no NUL bytes).
+- **Multimodal docs**: `.pdf` (`%PDF-` header), `.docx` (`PK\x03\x04` + `word/document.xml`), `.pptx` (`PK\x03\x04` + `ppt/presentation.xml`), `.xlsx` (`PK\x03\x04` + `xl/workbook.xml`).
 
 ### 3.2 `session_attachments` Schema
 
@@ -101,8 +119,10 @@ query         : "keyword"                       # any format; returns matching u
 ```
 
 - Calling with only `attachment_id` returns a Table of Contents (TOC): page count, heading paths, sheet names, `has_images`.
+- When `attachment_id` is omitted, the tool selects the latest active attachment (`status == 'ready' AND expires_at > now()`, ordered by `created_at DESC, attachment_id DESC`).
 - Identity (`user_id`, `tenant_id`, `conversation_id`) is injected solely from server `user_context` and MUST NOT appear in the tool schema exposed to the LLM.
-- Budgets: `text` `<= 6k tokens` per call; `vision` `3-4` pages/images per turn.
+- Budgets: `text` `<= 6k tokens` per call; `vision` `<= 4` pages/images per turn (`tools.attachment_reader.max_vision_images_per_turn: 4`).
+- `turn_metadata.trace_summary` enrichment fields: `attachment_count`, `attachment_types`, `pages_read`.
 
 ## 4. External Services & 3rd-Party API Integration
 
@@ -127,20 +147,21 @@ Implementation of UI components lives in the sibling `rag-chatbot-ui` repo (out 
 
 ### 6.1 Security & Threat Mitigation
 - **Hard ACL**: `attachment.user_id == user.user_id AND attachment.conversation_id == conversation.id AND conversation.user_id == user.user_id`; append `tenant_id` check only when non-null.
-- **Image sanitization**: `Pillow` strictly inside `AttachmentStorage` ingest path — `Image.MAX_IMAGE_PIXELS <= 25 MP`, strip EXIF, re-encode oversized images.
-- **Magic-number validation**: ~40-line allowlist header check; disable JS in `pymupdf`; detect encrypted PDFs (`PARSE_ENCRYPTED`).
+- **Image sanitization**: `Pillow` strictly inside `AttachmentStorage` ingest path — `Image.MAX_IMAGE_PIXELS <= 25 MP`, strip EXIF, re-encode oversized images to a deterministic server-side long-edge cap of `2048px` (clients may optionally pre-compress photos to `1600px`).
+- **Magic-number validation**: ~40-line allowlist header check (see §3.1); disable JS in `pymupdf`; detect encrypted PDFs (`PARSE_ENCRYPTED`).
 - **Filename sanitization**: Strip control chars and `../`; use RFC 5987 `filename*=UTF-8''...` in `Content-Disposition`.
 - **Prompt Injection Defense**: Escape `</attached_file>` inside all extracted text, OCR text, and tool output; wrap inside `<attached_file name="...">...</attached_file>` with data-only instruction.
 - **No Base64 Leakage**: White-listed `_trace_summary()` (`attachment_id`, `filename`, `mime_type`, `mode`, `pages`, `chars_returned`, `image_count`, `parse_ms`). Unit test asserts zero occurrences of `data:image` or `base64,` in emitted trace/span frames.
-- **Rate Limiting & Quotas**: Redis-backed upload rate limit, per-user daily upload count/bytes cap, per-session attachment count cap.
+- **Rate Limiting & Quotas (all configurable)**: Redis upload rate limit `20` uploads/min/user; per-user daily caps `100` uploads/day and `200 MB`/day; per-session cap `20` active attachments/conversation. Exceeding any cap returns HTTP `429` (`ATTACHMENT_QUOTA_EXCEEDED`).
 
 ### 6.2 Performance Budgets & Retention
 - **Upload limits**: Images `<= 10 MB` (max 4), text/code/log `<= 256 KB` (`<= 24k tokens` direct inject), PDF/DOCX/PPTX/XLSX `<= 20 MB` (soft 50 pages / hard 200 pages); combined max `<= 4` images AND `<= 5` docs, `<= 25 MB` total per message.
-- **Latency NFRs**: 10 MB upload p95 `<= 1s`; 50-page PDF parse p95 `<= 5s`; router gate overhead `<= 50ms`; vision turn target `<= 1.5x` text-only turn.
+- **Latency NFRs (PO-accepted manual benchmark targets)**: 10 MB upload p95 `<= 1s`; 50-page PDF parse p95 `<= 5s`; router gate overhead `<= 50ms`; vision turn target `<= 1.5x` text-only turn.
 - **Retention Reaper (`APScheduler`, daily, batched, `dry_run` flag)**:
   1. Orphaned empty sessions (`message_count = 0`, `updated_at < now() - 24h`) -> delete session + attachments + MinIO objects.
   2. Soft-deleted sessions (`status = 'deleted'`, `deleted_at < now() - conversations.purge_grace_days` [default `7`]) -> hard delete session, messages, attachment rows, MinIO objects.
   3. Inactive sessions (`conversations.inactive_retention_days` [default `30`; `0` disables]) -> same cascading cleanup.
+  4. Expired attachments in still-active sessions (`expires_at <= now()` with `extracted_text IS NOT NULL` or MinIO object remaining) -> set `extracted_text = NULL` and delete MinIO object (MinIO Bucket Lifecycle serves as an independent 30-day safety backstop).
 - **Metrics**: `attachment_upload_rejected_total{reason}`, `attachment_parse_duration_ms`, `attachment_vision_pages_per_turn`, `attachment_expired_hits_total`.
 
 ## 7. Key Decisions & Alternatives
