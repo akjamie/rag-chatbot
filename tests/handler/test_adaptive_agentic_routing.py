@@ -98,8 +98,9 @@ def test_crag_evaluator_and_bounded_multihop_loop():
             max_hops=10,
         )
     )
-    assert res_clamped["trace_summary"]["hop_count"] == 4
-    assert fake_retriever_bad.run.call_count == 5  # initial + 4 refine hops
+    # Low-relevance non-empty hits cap at 1 refine hop before falling back (avoiding dead retries)
+    assert res_clamped["trace_summary"]["hop_count"] == 1
+    assert fake_retriever_bad.run.call_count == 2  # initial + 1 refine hop
     assert res_clamped["refusal"] is not None
     assert res_clamped["refusal"]["code"] == "INSUFFICIENT_EVIDENCE"
 
