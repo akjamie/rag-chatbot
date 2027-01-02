@@ -66,7 +66,17 @@ class ChatQwenCompatible(BaseChatModel):
                 role = "user"
             else:
                 role = "user"
-            serialized.append({"role": role, "content": extract_text_content(msg)})
+            if isinstance(msg, HumanMessage) and isinstance(msg.content, list) and any(
+                isinstance(part, dict) and part.get("type") == "image_url" for part in msg.content
+            ):
+                content_payload: Any = [
+                    part
+                    for part in msg.content
+                    if isinstance(part, dict) and part.get("type") in {"text", "image_url"}
+                ]
+            else:
+                content_payload = extract_text_content(msg)
+            serialized.append({"role": role, "content": content_payload})
 
         payload: Dict[str, Any] = {
             "model": self.model,

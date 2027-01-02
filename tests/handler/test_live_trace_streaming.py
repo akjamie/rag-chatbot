@@ -32,3 +32,18 @@ async def test_traced_async_tool_preserves_context_and_streams_nonblocking():
         assert any(e["node"] == "retriever" and e["phase"] == "end" for e in events)
     finally:
         reset_trace_context(token)
+
+
+def test_status_for_trace_frame_maps_attachment_reader_before_retriever():
+    """Verify behaviorally that attachment_reader maps to reading_attachment ahead of retriever."""
+    from handler.generic_query_handler import status_for_trace_frame
+
+    att_status = status_for_trace_frame({"node": "attachment_reader", "phase": "start"})
+    assert att_status == {"step": "reading_attachment", "label": "Reading attachment..."}
+
+    # Control case: standard retriever still maps to retrieving
+    ret_status = status_for_trace_frame({"node": "document_retriever", "phase": "start"})
+    assert ret_status == {"step": "retrieving", "label": "Searching knowledge base..."}
+
+    # Terminal phase emits no status update
+    assert status_for_trace_frame({"node": "attachment_reader", "phase": "end"}) is None

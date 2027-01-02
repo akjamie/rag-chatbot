@@ -40,6 +40,25 @@ class QueryError(BaseModel):
     error_code: str
 
 
+def status_for_trace_frame(frame: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Map a live trace frame to a concise user-facing status payload."""
+    node = str(frame.get("node") or frame.get("step") or frame.get("name") or "").lower()
+    phase = str(frame.get("phase") or frame.get("event") or frame.get("status") or "").lower()
+    if phase and phase not in {"start", "running"}:
+        return None
+    if "attachment_reader" in node:
+        return {"step": "reading_attachment", "label": "Reading attachment..."}
+    if "document_retriever" in node or "retriever" in node:
+        return {"step": "retrieving", "label": "Searching knowledge base..."}
+    if "web_search" in node or "tavily" in node or "duckduckgo" in node:
+        return {"step": "web_search", "label": "Searching the web..."}
+    if "router" in node:
+        return {"step": "thinking", "label": "Thinking..."}
+    if "llm" in node:
+        return {"step": "generating", "label": "Thinking..."}
+    return None
+
+
 class QueryHandler:
     def __init__(self, llm, vector_store, config):
         self.config = config
@@ -319,21 +338,6 @@ class QueryHandler:
             while not token_queue.empty():
                 chunks.append(token_queue.get_nowait())
             return chunks
-
-        def status_for_trace_frame(frame: Dict[str, Any]) -> Optional[Dict[str, str]]:
-            node = str(frame.get("node") or frame.get("step") or frame.get("name") or "").lower()
-            phase = str(frame.get("phase") or frame.get("event") or frame.get("status") or "").lower()
-            if phase and phase not in {"start", "running"}:
-                return None
-            if "document_retriever" in node or "retriever" in node:
-                return {"step": "retrieving", "label": "Searching knowledge base..."}
-            if "web_search" in node or "tavily" in node or "duckduckgo" in node:
-                return {"step": "web_search", "label": "Searching the web..."}
-            if "router" in node:
-                return {"step": "thinking", "label": "Thinking..."}
-            if "llm" in node:
-                return {"step": "generating", "label": "Thinking..."}
-            return None
 
         tracer = RAGTracer.from_config(getattr(self, "config", None))
         try:

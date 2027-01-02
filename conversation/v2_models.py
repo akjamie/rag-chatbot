@@ -39,6 +39,10 @@ def make_run_id() -> str:
     return f"run_{get_id()}"
 
 
+def make_attachment_id() -> str:
+    return f"att_{get_id()}"
+
+
 class Conversation(V2Base):
     __tablename__ = "conversations"
 
@@ -113,6 +117,37 @@ class ConversationSummary(V2Base):
     version = Column(Integer, nullable=False, default=1)
     is_stale = Column(Boolean, nullable=False, default=False)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class SessionAttachment(V2Base):
+    """Pure chatbot session attachment metadata (no KB / Qdrant / pgvector ingestion)."""
+
+    __tablename__ = "session_attachments"
+
+    attachment_id = Column(String(128), primary_key=True)
+    tenant_id = Column(String(128), nullable=True)
+    user_id = Column(String(128), nullable=False)
+    conversation_id = Column(String(128), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    storage_key = Column(String(512), nullable=False)
+    filename = Column(String(255), nullable=False)
+    mime_type = Column(String(160), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    page_count = Column(Integer, nullable=True)
+    unit_count = Column(Integer, nullable=False, default=1)
+    has_images = Column(Boolean, nullable=False, default=False)
+    extracted_text = Column(Text, nullable=True)
+    status = Column(String(32), nullable=False, default="uploaded")  # uploaded | ready | failed
+    error_code = Column(String(64), nullable=True)
+    parse_ms = Column(Integer, nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "sha256", name="uq_session_attachments_conv_sha"),
+        Index("idx_session_attachments_conv_active", "conversation_id", "status", "expires_at"),
+        Index("idx_session_attachments_expires", "expires_at"),
+    )
 
 
 def ensure_v2_schema(engine) -> None:

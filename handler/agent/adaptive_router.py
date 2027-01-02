@@ -66,3 +66,48 @@ def evaluate_retrieval_crag(
     if top_score >= low_threshold:
         return "ambiguous"
     return "incorrect"
+
+
+import re as _re
+
+_KB_SOP_INTENT_RE = _re.compile(
+    r"(SOP|规范|流程|制度|policy|knowledge\s+base|内部文档)",
+    _re.IGNORECASE,
+)
+
+
+def resolve_attachment_route(
+    *,
+    user_input: str,
+    request_attachment_ids: list[str] | None = None,
+    active_session_attachments: list[dict] | None = None,
+) -> dict:
+    """Gate queries into legacy, direct_multimodal, or hybrid KB+attachment routing."""
+    req_ids = [str(i) for i in (request_attachment_ids or []) if i]
+    active_list = list(active_session_attachments or [])
+    active_ids = [str(item.get("attachment_id")) for item in active_list if item.get("attachment_id")]
+
+    resolved_ids = list(dict.fromkeys([*req_ids, *active_ids]))
+    if not resolved_ids:
+        return {"mode": "legacy", "skip_kb": False, "resolved_ids": [], "retrieval_query": user_input}
+
+    if _KB_SOP_INTENT_RE.search(user_input or ""):
+        summaries = [
+            f"{item.get('filename', '')} ({item.get('toc_summary', '')})".strip()
+            for item in active_list
+            if item.get("filename")
+        ]
+        suffix = f" [Attachments: {'; '.join(summaries)}]" if summaries else ""
+        return {
+            "mode": "hybrid",
+            "skip_kb": False,
+            "resolved_ids": resolved_ids,
+            "retrieval_query": f"{user_input}{suffix}",
+        }
+
+    return {
+        "mode": "direct_multimodal",
+        "skip_kb": True,
+        "resolved_ids": resolved_ids,
+        "retrieval_query": user_input,
+    }
