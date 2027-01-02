@@ -37,6 +37,7 @@ def _build_test_app():
     app.dependency_overrides[att_routes.get_db_session_factory] = lambda: SessionLocal
     app.dependency_overrides[att_routes.get_attachment_storage] = lambda: fake_storage
     app.dependency_overrides[att_routes.get_quota_checker] = lambda: att_routes.InMemoryQuotaChecker()
+    app.dependency_overrides[att_routes.require_attachments_enabled] = lambda: True
 
     return TestClient(app), SessionLocal, objects, current_user
 
@@ -144,3 +145,85 @@ def test_expired_attachment_returns_410():
     meta = client.get(f"/v1/conversations/conv_e/attachments/{att_id}")
     assert meta.status_code == 410
     assert meta.json()["error_code"] == "ATTACHMENT_EXPIRED"
+
+
+def test_kill_switch_disabled_returns_503():
+    client, _, _, _ = _build_test_app()
+    client.app.dependency_overrides[att_routes.require_attachments_enabled] = lambda: False
+    resp = client.post("/v1/conversations/conv_off/attachments", files={"file": ("a.txt", b"hi", "text/plain")})
+    assert resp.status_code == 503
+    assert resp.json()["error_code"] == "ATTACHMENTS_DISABLED"
+
+
+def test_inline_parse_timeout_returns_201_uploaded(monkeypatch):
+    import time
+
+    def slow_parse(_mime, _data):
+        time.sleep(0.25)
+        from services.attachment_parser import ParsedAttachment
+        return ParsedAttachment(page_count=1, unit_count=1, has_images=False, extracted_text="ok", parse_ms=250)
+
+    monkeypatch.setattr(att_routes, "INLINE_PARSE_BUDGET_SECONDS", 0.05)
+    monkeypatch.setattr(att_routes, "parse_attachment_bytes", slow_parse)
+
+    client, _, _, _ = _build_test_app()
+    resp = client.post("/v1/conversations/conv_to/attachments", files={"file": ("slow.txt", b"slow", "text/plain")})
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["status"] == "uploaded"
+    assert body["error_code"] == "PARSE_TIMEOUT"
+
+
+def test_chat_stream_returns_409_when_attachment_not_ready():
+    from unittest.mock import patch
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.chat_routes as chat_routes
+    from conversation.v2_models import Conversation, SessionAttachment, V2Base
+    from datetime import datetime, timedelta, UTC
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    V2Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+    now = datetime.now(UTC)
+    with SessionLocal() as db:
+        db.add(Conversation(id="conv_409", user_id="user_a", status="active", created_at=now, updated_at=now))
+        db.add(
+            SessionAttachment(
+                attachment_id="att_pending",
+                user_id="user_a",
+                conversation_id="conv_409",
+                storage_key="conv_409/att_pending/doc.pdf",
+                filename="doc.pdf",
+                mime_type="application/pdf",
+                size_bytes=100,
+                sha256="deadbeef",
+                unit_count=1,
+                has_images=False,
+                status="uploaded",
+                expires_at=now + timedelta(days=30),
+                created_at=now,
+            )
+        )
+        db.commit()
+
+    fake_db_mgr = MagicMock()
+    fake_db_mgr.engine = engine
+
+    app = FastAPI()
+    app.include_router(chat_routes.router, prefix="/chat")
+    app.dependency_overrides[get_current_user] = lambda: AuthUser(
+        user_id="user_a", role="member", auth_mode="oidc", tenant_id=None
+    )
+    with patch("api.attachment_routes._attachments_feature_enabled", return_value=True), \
+         patch.object(chat_routes.base_config, "get_db_manager", return_value=fake_db_mgr):
+        resp = TestClient(app).post(
+            "/chat/stream",
+            json={"user_input": "summarize", "attachment_ids": ["att_pending"]},
+            headers={"X-Session-Id": "conv_409"},
+        )
+    assert resp.status_code == 409
+    assert resp.json()["error_code"] == "ATTACHMENT_NOT_READY"

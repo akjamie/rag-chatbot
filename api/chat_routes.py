@@ -118,6 +118,43 @@ async def stream_query(
     request_id = x_request_id or new_request_id()
 
     try:
+        effective_query = request.user_input
+        user_ctx = user.to_user_context()
+        if request.attachment_ids or session_id:
+            from api.attachment_routes import _attachments_feature_enabled
+            from handler.agent.adaptive_router import resolve_attachment_route
+            from services.attachment_repo import AttachmentRepository
+            from sqlalchemy.orm import sessionmaker
+
+            if _attachments_feature_enabled():
+                try:
+                    db_mgr = base_config.get_db_manager()
+                    repo = AttachmentRepository(sessionmaker(bind=db_mgr.engine))
+                    not_ready = repo.find_not_ready_ids(session_id, list(request.attachment_ids or []))
+                    if not_ready:
+                        return JSONResponse(
+                            content={
+                                "error_message": "One or more attachments are still being processed.",
+                                "error_code": "ATTACHMENT_NOT_READY",
+                                "attachment_ids": not_ready,
+                            },
+                            status_code=409,
+                            headers={"X-User-Id": x_user_id or "", "X-Session-Id": session_id, "X-Request-Id": request_id},
+                        )
+                    active_atts = repo.list_active_attachments(session_id)
+                    route_decision = resolve_attachment_route(
+                        user_input=request.user_input,
+                        request_attachment_ids=list(request.attachment_ids or []),
+                        active_session_attachments=active_atts,
+                    )
+                    if route_decision["mode"] != "legacy":
+                        user_ctx["attachment_route"] = route_decision
+                        user_ctx["conversation_id"] = session_id
+                        if route_decision["mode"] == "hybrid":
+                            effective_query = route_decision["retrieval_query"]
+                except Exception as att_exc:
+                    logger.warning(f"Attachment gate skipped due to error: {att_exc}")
+
         try:
             vector_store = base_config.get_vector_store()
         except Exception as vs_exc:
@@ -141,14 +178,14 @@ async def stream_query(
 
         return StreamingResponse(
             query_handler.handle_stream(
-                user_input=request.user_input,
+                user_input=effective_query,
                 user_id=x_user_id,
                 session_id=session_id,
                 request_id=request_id,
                 is_disconnected=raw_request.is_disconnected,
                 debug=bool(request.debug) and (user.role == "admin"),
                 preferences=request.preferences.model_dump() if request.preferences else None,
-                user_context=user.to_user_context(),
+                user_context=user_ctx,
             ),
             media_type='text/event-stream',
             headers=response_headers,

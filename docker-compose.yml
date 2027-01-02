@@ -77,6 +77,26 @@ services:
       timeout: 5s
       retries: 5
 
+  minio-init:
+    image: minio/mc:RELEASE.2025-01-17T23-25-50Z
+    container_name: rag-chatbot-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      S3_BUCKET: ${S3_BUCKET:-rag-attachments}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      ATTACHMENTS_RETENTION_DAYS: ${ATTACHMENTS_RETENTION_DAYS:-30}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 \"$${S3_ACCESS_KEY}\" \"$${S3_SECRET_KEY}\" &&
+      mc mb --ignore-existing local/\"$${S3_BUCKET}\" &&
+      mc version suspend local/\"$${S3_BUCKET}\" &&
+      mc ilm rule add --expire-days \"$${ATTACHMENTS_RETENTION_DAYS}\" --expire-abort-incomplete-multipart 1 local/\"$${S3_BUCKET}\" || true
+      "
+    restart: "no"
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
     container_name: rag-keycloak

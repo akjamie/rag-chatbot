@@ -7,7 +7,9 @@ import io
 import time
 from typing import Optional
 
+from services.attachment_metrics import attachment_metrics
 from services.attachment_validation import AttachmentValidationError, MAX_DOC_PAGES
+from utils.logging_util import logger
 
 
 @dataclass(frozen=True)
@@ -37,7 +39,8 @@ def parse_attachment_bytes(mime_type: str, data: bytes) -> ParsedAttachment:
         try:
             doc = fitz.open(stream=data, filetype="pdf")
         except Exception as exc:
-            raise AttachmentValidationError("PARSE_CORRUPT", f"Failed to open PDF: {exc}", 422)
+            logger.warning(f"PDF parse failed: {exc}")
+            raise AttachmentValidationError("PARSE_CORRUPT", "Failed to parse PDF document.", 422)
         try:
             if doc.is_encrypted:
                 raise AttachmentValidationError("PARSE_ENCRYPTED", "Encrypted PDF is not supported.", 422)
@@ -79,7 +82,8 @@ def parse_attachment_bytes(mime_type: str, data: bytes) -> ParsedAttachment:
                 parse_ms=int((time.perf_counter() - start) * 1000),
             )
         except Exception as exc:
-            raise AttachmentValidationError("PARSE_CORRUPT", f"Failed to parse DOCX: {exc}", 422)
+            logger.warning(f"DOCX parse failed: {exc}")
+            raise AttachmentValidationError("PARSE_CORRUPT", "Failed to parse DOCX document.", 422)
 
     if mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
         from pptx import Presentation
@@ -104,7 +108,8 @@ def parse_attachment_bytes(mime_type: str, data: bytes) -> ParsedAttachment:
                 parse_ms=int((time.perf_counter() - start) * 1000),
             )
         except Exception as exc:
-            raise AttachmentValidationError("PARSE_CORRUPT", f"Failed to parse PPTX: {exc}", 422)
+            logger.warning(f"PPTX parse failed: {exc}")
+            raise AttachmentValidationError("PARSE_CORRUPT", "Failed to parse PPTX document.", 422)
 
     if mime_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
         import openpyxl
@@ -129,7 +134,8 @@ def parse_attachment_bytes(mime_type: str, data: bytes) -> ParsedAttachment:
                 parse_ms=int((time.perf_counter() - start) * 1000),
             )
         except Exception as exc:
-            raise AttachmentValidationError("PARSE_CORRUPT", f"Failed to parse XLSX: {exc}", 422)
+            logger.warning(f"XLSX parse failed: {exc}")
+            raise AttachmentValidationError("PARSE_CORRUPT", "Failed to parse XLSX spreadsheet.", 422)
 
     # Plain text / code / log / csv
     text = data.decode("utf-8")

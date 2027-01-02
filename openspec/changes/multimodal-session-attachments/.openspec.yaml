@@ -9,6 +9,9 @@ level: "L2"
 levelReason: "bounded local module change"
 sourceBranch: "main"
 sourceRef: "origin/main"
-sourceSha: "48334e59d4d95fd4a9a44c23daca0e6134d01975"targetBranch: "main"lastPrType: "impl"prUrl: "https://github.com/akjamie/rag-chatbot/pull/45"
+sourceSha: "48334e59d4d95fd4a9a44c23daca0e6134d01975"
+targetBranch: "main"
+lastPrType: "impl"
+prUrl: "https://github.com/akjamie/rag-chatbot/pull/45"
 specSha: 139714f300d5d234a169b24803353ae4ae2e5e69
 status: ready_for_impl

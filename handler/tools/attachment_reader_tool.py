@@ -12,6 +12,7 @@ from api.auth import AuthUser
 from handler.tools.base_tool import BaseTool, ToolArgument, ToolCategory, ToolDescription
 from handler.trace import emit_trace, elapsed_ms
 from services.attachment_acl import can_access_attachment
+from services.attachment_metrics import attachment_metrics
 from services.attachment_storage import sanitize_image_bytes
 from services.retention_cleanup import is_attachment_expired
 
@@ -34,14 +35,18 @@ def _parse_page_spec(pages: Optional[str], total_pages: int) -> List[int]:
         part = part.strip()
         if not part:
             continue
-        if "-" in part:
-            lo_s, hi_s = part.split("-", 1)
-            lo, hi = max(1, int(lo_s)), min(total_pages, int(hi_s))
-            result.extend(range(lo, hi + 1))
-        else:
-            p = int(part)
-            if 1 <= p <= total_pages:
-                result.append(p)
+        try:
+            if "-" in part:
+                lo_s, hi_s = part.split("-", 1)
+                lo, hi = max(1, int(lo_s)), min(total_pages, int(hi_s))
+                if lo <= hi:
+                    result.extend(range(lo, hi + 1))
+            else:
+                p = int(part)
+                if 1 <= p <= total_pages:
+                    result.append(p)
+        except ValueError as exc:
+            raise ValueError(f"Invalid page specification: '{part}'") from exc
     return result
 
 
@@ -206,6 +211,7 @@ class AttachmentReaderTool(BaseTool[Dict[str, Any]]):
             return {"error_code": "ATTACHMENT_FORBIDDEN", "error_message": "Access denied."}
 
         if record.get("expires_at") is not None and is_attachment_expired(record["expires_at"]):
+            attachment_metrics.record_expired_hit()
             return {"error_code": "ATTACHMENT_EXPIRED", "error_message": "Attachment has expired."}
 
         att_id = record["attachment_id"]
@@ -248,7 +254,10 @@ class AttachmentReaderTool(BaseTool[Dict[str, Any]]):
 
                 doc = fitz.open(stream=raw_bytes, filetype="pdf")
                 try:
-                    page_nums = _parse_page_spec(pages, len(doc))[:limit]
+                    try:
+                        page_nums = _parse_page_spec(pages, len(doc))[:limit]
+                    except ValueError as exc:
+                        return {"error_code": "INVALID_PAGE_SPEC", "error_message": str(exc)}
                     for pno in page_nums:
                         page = doc[pno - 1]
                         pix = page.get_pixmap(dpi=150)
@@ -266,6 +275,7 @@ class AttachmentReaderTool(BaseTool[Dict[str, Any]]):
                 b64 = base64.b64encode(cleaned).decode("ascii")
                 images = [{"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}}]
 
+            attachment_metrics.record_vision_pages(len(images))
             emit_trace(
                 "attachment_reader",
                 "end",

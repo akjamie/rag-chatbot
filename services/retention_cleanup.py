@@ -8,6 +8,8 @@ from typing import Callable, Dict, Optional
 from sqlalchemy.orm import Session
 
 from conversation.v2_models import Conversation, Message, SessionAttachment
+from services.attachment_metrics import attachment_metrics
+from utils.logging_util import logger
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -53,7 +55,13 @@ def run_retention_cleanup(
     convs_to_delete: Dict[str, str] = {}
 
     # Rule 1: Orphan empty conversations (>24h, 0 messages)
-    active_convs = db.query(Conversation).filter(Conversation.status != "deleted").limit(batch_size * 5).all()
+    active_convs = (
+        db.query(Conversation)
+        .filter(Conversation.status != "deleted")
+        .order_by(Conversation.updated_at.asc(), Conversation.id.asc())
+        .limit(batch_size * 5)
+        .all()
+    )
     for conv in active_convs:
         updated = _ensure_utc(conv.updated_at)
         if conv.id not in conv_ids_with_messages and updated < orphan_cutoff:
@@ -61,7 +69,13 @@ def run_retention_cleanup(
             counts["orphan_conversations"] += 1
 
     # Rule 2: Soft-deleted conversations past grace period (default 7d)
-    deleted_convs = db.query(Conversation).filter(Conversation.status == "deleted").limit(batch_size).all()
+    deleted_convs = (
+        db.query(Conversation)
+        .filter(Conversation.status == "deleted")
+        .order_by(Conversation.deleted_at.asc(), Conversation.id.asc())
+        .limit(batch_size)
+        .all()
+    )
     for conv in deleted_convs:
         if conv.deleted_at is not None and _ensure_utc(conv.deleted_at) < grace_cutoff:
             convs_to_delete[conv.id] = "soft_deleted_conversations"
@@ -78,7 +92,12 @@ def run_retention_cleanup(
                 counts["inactive_conversations"] += 1
 
     # Rule 4: Expired attachments in still-active conversations
-    all_atts = db.query(SessionAttachment).limit(batch_size * 5).all()
+    all_atts = (
+        db.query(SessionAttachment)
+        .order_by(SessionAttachment.expires_at.asc(), SessionAttachment.attachment_id.asc())
+        .limit(batch_size * 5)
+        .all()
+    )
     expired_atts_to_purge = [
         att
         for att in all_atts
@@ -98,8 +117,8 @@ def run_retention_cleanup(
             if att.storage_key:
                 try:
                     delete_object_fn(att.storage_key)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(f"Retention reaper failed to delete MinIO object {att.storage_key}: {exc}")
         db.query(SessionAttachment).filter(SessionAttachment.conversation_id.in_(target_ids)).delete(
             synchronize_session=False
         )
@@ -111,9 +130,10 @@ def run_retention_cleanup(
         if att.storage_key:
             try:
                 delete_object_fn(att.storage_key)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"Retention reaper failed to delete expired object {att.storage_key}: {exc}")
         att.extracted_text = None
+        attachment_metrics.record_expired_hit()
 
     db.commit()
     return counts

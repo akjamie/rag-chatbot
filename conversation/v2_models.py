@@ -144,7 +144,7 @@ class SessionAttachment(V2Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
     __table_args__ = (
-        Index("idx_session_attachments_conv_sha", "conversation_id", "sha256"),
+        UniqueConstraint("conversation_id", "sha256", name="uq_session_attachments_conv_sha"),
         Index("idx_session_attachments_conv_active", "conversation_id", "status", "expires_at"),
         Index("idx_session_attachments_expires", "expires_at"),
     )

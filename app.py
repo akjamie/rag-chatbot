@@ -117,6 +117,51 @@ async def lifespan(app: FastAPI):
                 preload=False,
             ).warmup_background()
 
+        # Startup vision probe (only runs when features.attachments_enabled=true)
+        env_att_flag = os.getenv("FEATURES_ATTACHMENTS_ENABLED")
+        if env_att_flag is not None:
+            attachments_enabled = env_att_flag.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            attachments_enabled = bool(base_config.get_query_config("features.attachments_enabled", False))
+        if attachments_enabled:
+            from services.vision_probe import run_startup_vision_probe
+
+            vision_model = base_config.get_model("vision") if hasattr(base_config, "get_model") else None
+            if vision_model is None:
+                vision_model = base_config.get_model("chatllm")
+            run_startup_vision_probe(model=vision_model, attachments_enabled=True)
+
+        # Daily retention & dead-session cleanup reaper (APScheduler)
+        retention_scheduler = None
+        try:
+            from apscheduler.schedulers.background import BackgroundScheduler
+            from sqlalchemy.orm import sessionmaker
+            from services.attachment_storage import AttachmentStorage
+            from services.retention_cleanup import run_retention_cleanup
+
+            def _daily_reaper_job():
+                db_mgr = base_config.get_db_manager()
+                storage = AttachmentStorage()
+                SessionLocal = sessionmaker(bind=db_mgr.engine)
+                dry_run = os.getenv("RETENTION_REAPER_DRY_RUN", "false").strip().lower() in {"1", "true", "yes"}
+                inactive_days = int(os.getenv("CONVERSATIONS_INACTIVE_RETENTION_DAYS", "30"))
+                grace_days = int(os.getenv("CONVERSATIONS_PURGE_GRACE_DAYS", "7"))
+                with SessionLocal() as db:
+                    summary = run_retention_cleanup(
+                        db,
+                        delete_object_fn=storage.delete_object,
+                        purge_grace_days=grace_days,
+                        inactive_retention_days=inactive_days,
+                        dry_run=dry_run,
+                    )
+                    logger.info(f"Retention reaper completed (dry_run={dry_run}): {summary}")
+
+            retention_scheduler = BackgroundScheduler()
+            retention_scheduler.add_job(_daily_reaper_job, "interval", hours=24, id="retention_reaper")
+            retention_scheduler.start()
+        except Exception as sched_exc:
+            logger.warning(f"Retention reaper scheduler not started: {sched_exc}")
+
         logger.info("Application startup completed")
 
         # Important: yield here to let FastAPI take control
@@ -127,6 +172,11 @@ async def lifespan(app: FastAPI):
         raise
     finally:
         # Shutdown
+        try:
+            if retention_scheduler:
+                retention_scheduler.shutdown(wait=False)
+        except Exception:
+            pass
         try:
             from utils.laya_router import stop_all_warmups
 
