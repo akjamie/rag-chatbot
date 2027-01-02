@@ -1,0 +1,11 @@
+version: 1
+changeId: multimodal-session-attachments
+capturedAt: 2027-01-01T14:43:24.348Z
+skillTier: bundled-fallback
+files:
+  - source: docs/multimodal_attachment_e2e_design.md
+    snapshot: intake/files/01-multimodal_attachment_e2e_design.md
+    sha256: ad8696edabe7dd92c39ad8ac1a64671ed1caa1989d16725474362a679d5fa9c9
+    bytes: 15202
+    title: Chatbot 图片粘贴与文件附件 E2E 方案（Review 修订版 · Track A 设计输入）
+issues: []
