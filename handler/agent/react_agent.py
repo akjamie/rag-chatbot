@@ -593,7 +593,7 @@ class ReActAgent:
                 elif item.get("tool") == "tavily_web_search" and isinstance(out, list):
                     web_results.extend(out)
 
-            tracer = getattr(self, "tracer", None) or RAGTracer.from_config(self.config)
+            tracer = getattr(self, "tracer", None) or RAGTracer.from_config(getattr(self, "config", None))
             citations = []
             if self.citation_extractor and (retrieved_docs or web_results):
                 with tracer.trace_span(
