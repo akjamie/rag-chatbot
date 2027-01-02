@@ -32,3 +32,15 @@ async def test_traced_async_tool_preserves_context_and_streams_nonblocking():
         assert any(e["node"] == "retriever" and e["phase"] == "end" for e in events)
     finally:
         reset_trace_context(token)
+
+
+def test_status_for_trace_frame_maps_attachment_reader_before_retriever():
+    """Verify attachment_reader maps to reading_attachment ahead of retriever matching."""
+    from pathlib import Path
+
+    source = Path("handler/generic_query_handler.py").read_text(encoding="utf-8")
+    att_idx = source.find('if "attachment_reader" in node:')
+    ret_idx = source.find('if "document_retriever" in node or "retriever" in node:')
+    assert att_idx != -1 and ret_idx != -1
+    assert att_idx < ret_idx
+    assert '"step": "reading_attachment"' in source

@@ -325,6 +325,8 @@ class QueryHandler:
             phase = str(frame.get("phase") or frame.get("event") or frame.get("status") or "").lower()
             if phase and phase not in {"start", "running"}:
                 return None
+            if "attachment_reader" in node:
+                return {"step": "reading_attachment", "label": "Reading attachment..."}
             if "document_retriever" in node or "retriever" in node:
                 return {"step": "retrieving", "label": "Searching knowledge base..."}
             if "web_search" in node or "tavily" in node or "duckduckgo" in node:

@@ -1,10 +1,10 @@
 import threading
 import traceback
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
 from api.auth import AuthUser, get_current_user
@@ -44,6 +44,7 @@ class QueryRequest(BaseModel):
     user_input: str
     debug: bool = False
     preferences: Optional[UserPreferences] = None
+    attachment_ids: List[str] = Field(default_factory=list)
 
 
 class QueryResponse(BaseModel):

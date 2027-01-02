@@ -9,6 +9,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 
 from api.auth import get_auth_config, get_current_user
+from api.attachment_routes import router as attachment_router
 from api.chat_history_routes import router as chat_history_router
 from api.chat_routes import router as chat_router
 from api.conversations_v1_routes import router as conversations_v1_router
@@ -159,6 +160,7 @@ app.add_middleware(
 app.include_router(chat_history_router, prefix="/chat", dependencies=[Depends(get_current_user)])
 app.include_router(chat_router, prefix="/chat", dependencies=[Depends(get_current_user)])
 app.include_router(conversations_v1_router, dependencies=[Depends(get_current_user)])
+app.include_router(attachment_router, dependencies=[Depends(get_current_user)])
 
 
 @app.get("/auth/config")
@@ -181,6 +183,7 @@ def auth_me(user=Depends(get_current_user)):
 
 @app.get("/health")
 def health():
+    from services.vision_probe import get_attachment_feature_state
     from utils.laya_router import get_all_router_metrics
 
     router_cfg = base_config.get_router_config()
@@ -191,6 +194,7 @@ def health():
             "mode": router_cfg.get("mode", "shadow"),
             "instances": get_all_router_metrics(),
         },
+        "attachments": get_attachment_feature_state().to_health_dict(),
     }
 
 

@@ -6,6 +6,8 @@ app:
     llm:
       type: "qwen"
       model: "qwen3.8-flash"
+      # Optional separate vision model; falls back to default model above.
+      # vision_model: "qwen3.8-flash"
     chatllm:
       type: "qwen"
       model: "qwen3.8-flash"
@@ -61,6 +63,7 @@ app:
     features:
       debug_trace_enabled: true
       use_langgraph: true
+      attachments_enabled: false
     metrics:
       enabled: true
       store_in_db: true
@@ -87,3 +90,6 @@ app:
     # Web search toggle is controlled solely by query_agent.search.web_search_enabled above.
     document_retriever:
       enabled: true
+    attachment_reader:
+      enabled: true
+      max_vision_images_per_turn: 4
