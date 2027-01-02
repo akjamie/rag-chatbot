@@ -1,0 +1,12 @@
+{
+  "classification": "api_contract",
+  "rationale": "Introduces new object storage infrastructure (MinIO), a new PostgreSQL table (session_attachments), four authenticated REST endpoints under /v1/conversations/{conversation_id}/attachments, changes ChatQwenCompatible multimodal payload handling, modifies query router gating, and adds a daily retention/cleanup scheduler job. Per AGENTS.md this is L2 (Track A Dual-PR).",
+  "risk_dimensions": [
+    "new_infrastructure",
+    "database_schema",
+    "api_contract",
+    "auth_boundary",
+    "router_gating",
+    "llm_multimodal_adapter"
+  ]
+}

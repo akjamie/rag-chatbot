@@ -22,7 +22,7 @@ This skill executes health, environment, and configuration integrity checks for 
 | **`managed schema`** | `agentic-repo-change` v1 installed centrally or bundled | Cannot validate changes | Run `asdlc init` |
 | **`schema override`** | No committed overrides in `openspec/schemas/` | Forbidden local fork | Delete tracked local schema file |
 | **`repo config schema`**| `openspec/config.yaml` declares `schema: agentic-repo-change` | Schema mismatch | Run `asdlc init --force` |
-| **`.sdlc/policy.yaml`** | Committed platform policy exists | Approval & gate policy unset | Run `asdlc init` |
+| **`.sdd/policy.yaml`** | Committed platform policy exists | Approval & gate policy unset | Run `asdlc init` |
 | **`AGENTS.md routing`** | `AGENTS.md` contains routing block | Agent lacks navigation rules | Run `asdlc init` |
 | **`knowledge graph`** | `graphify-out/` is fresh vs `HEAD` | Graph queries stale | Run `asdlc init` or `graphify .` |
 | **`graphify-out ignored`**| `graphify-out` present in `.gitignore` | Cache committed to repo | Add `graphify-out` to `.gitignore` |
@@ -42,10 +42,15 @@ Inspect output summary:
 - If all checks show `[PASS]`: Report that the repository is completely healthy and aligned with platform standards.
 - If any check shows `[FAIL]` or `[WARN]`: Proceed to Step 2.
 
+To verify V2 runner harness connectivity (binary/version, deterministic JSON round-trip, and timeout handling):
+```powershell
+asdlc doctor --probe-harness [name] [--json]
+```
+
 ### Step 2: Automated Remediation Playbooks
 
 #### Scenario A: Missing Governance or OpenSpec Project
-If `OpenSpec project`, `managed schema`, or `.sdlc/policy.yaml` failed:
+If `OpenSpec project`, `managed schema`, or `.sdd/policy.yaml` failed:
 ```powershell
 asdlc init --force
 ```
