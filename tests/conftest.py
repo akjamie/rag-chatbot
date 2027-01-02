@@ -58,6 +58,12 @@ def load_env():
     os.environ["OBSERVABILITY_PROVIDERS"] = "none"
     os.environ["LANGFUSE_FLYWHEEL_ENABLED"] = "false"
     os.environ["AUTH_MODE"] = "demo"
+    # Pre-resolve transformers lazy attribute so FlagEmbedding==1.4.2 imports cleanly under full pytest runs.
+    try:
+        import transformers
+        _ = getattr(transformers, "is_torch_npu_available", None)
+    except Exception:
+        pass
 
 @pytest.fixture
 def db_manager():
